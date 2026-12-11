@@ -246,9 +246,9 @@ class AudioStateController extends GetxController {
               : item['uploader'].toString().trim() == ''
                   ? "Cybeat"
                   : item['uploader'];
-          final coverUrl = item['cover'];
+          final coverUrl = (item['cover'] ?? '').toString();
           final String musicUrl = regexGdriveHostUrl(
-              url: type == 'offline' ? item['filePath'] : "",
+              url: type == 'offline' ? (item['filePath'] ?? '').toString() : "",
               musicId: item['id_music'].toString(),
               isAudioCached: item['cache_music_id'] != null ? true : false,
               isOffline: type == 'offline' ? true : false,
@@ -256,14 +256,15 @@ class AudioStateController extends GetxController {
           return Music(
               musicId: int.tryParse(item['id_music'].toString()) ?? 0,
               album: capitalizeEachWord(item['album'] ?? "Unknown Album"),
-              artist: capitalizeEachWord(item['artist']),
+              artist: capitalizeEachWord(item['artist'] ?? "Unknown Artist"),
               cover: coverUrl,
               linkDrive: musicUrl,
-              title: capitalizeEachWord(item['title']),
+              title: capitalizeEachWord(item['title'] ?? "Unknown Title"),
               extras: MusicExtras(
                 index: '${_nextMediaId++}',
                 musicId: item['id_music'].toString(),
-                discNumber: item['disc_number'],
+                discNumber:
+                    int.tryParse(item['disc_number']?.toString() ?? '') ?? 1,
                 musicUrl: musicUrl,
                 isFavorite: item['favorite'] == 'true' ? true : false,
                 musicPlaylistId: item['id_playlist_music'] ?? '',

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -292,6 +293,7 @@ class MusicPlayerController extends GetxController {
   Future<void> _executePrefetchNextTrack() async {
     final nextTrack = _getNextTrackCandidate();
     if (nextTrack == null) return;
+    if (nextTrack.extras?.isOffline == true) return;
 
     final trackId = nextTrack.musicId.toString();
     final url = nextTrack.extras?.musicUrl;
@@ -388,9 +390,13 @@ class MusicPlayerController extends GetxController {
     _streamCancelToken = CancelToken();
     final int requestId = ++_playRequestId;
 
-    // Cek ketersediaan URL dari Pre-fetch Cache
+    final bool isOffline = mediaItem.extras?['is_offline'] == true;
+
+    // Cek ketersediaan URL dari Pre-fetch Cache (khusus online)
     String? streamUrl;
-    if (_prefetchedTrackId == mediaItem.id && _prefetchedStreamUrl != null) {
+    if (!isOffline &&
+        _prefetchedTrackId == mediaItem.id &&
+        _prefetchedStreamUrl != null) {
       streamUrl = _prefetchedStreamUrl;
       logSuccess('⚡ [Cache Hit] Memutar langsung dari presigned pre-fetch URL: ${mediaItem.id}');
     }
@@ -399,29 +405,49 @@ class MusicPlayerController extends GetxController {
     _resetPrefetchState();
 
     try {
-      if (streamUrl == null) {
-        isWaitingGetMusicStreamUrl.value = true;
-        logInfo('⏳ [On-demand Fetch] Mengambil presigned URL untuk: ${mediaItem.id}');
+      AudioSource audioSource;
 
-        final response = await dio.get(
-          mediaItem.extras!['url'],
-          queryParameters: {
-            'music_id': mediaItem.id,
-          },
-          cancelToken: _streamCancelToken,
+      if (isOffline) {
+        final String localFilePath = (mediaItem.extras?['url'] ?? '').toString();
+        if (localFilePath.isEmpty || !await File(localFilePath).exists()) {
+          throw Exception('File audio offline tidak ditemukan: $localFilePath');
+        }
+        if (requestId != _playRequestId) return;
+
+        logSuccess('Playing offline file ${mediaItem.id} -> $localFilePath');
+        audioSource = AudioSource.file(
+          localFilePath,
+          tag: mediaItem,
         );
+      } else {
+        if (streamUrl == null) {
+          isWaitingGetMusicStreamUrl.value = true;
+          logInfo('⏳ [On-demand Fetch] Mengambil presigned URL untuk: ${mediaItem.id}');
+
+          final response = await dio.get(
+            mediaItem.extras!['url'],
+            queryParameters: {
+              'music_id': mediaItem.id,
+            },
+            cancelToken: _streamCancelToken,
+          );
+
+          // Kalau ada request yang lebih baru, abaikan hasil ini
+          if (requestId != _playRequestId) return;
+
+          streamUrl = response.data['stream_url'];
+        }
 
         // Kalau ada request yang lebih baru, abaikan hasil ini
         if (requestId != _playRequestId) return;
 
-        streamUrl = response.data['stream_url'];
+        logSuccess(
+            'Streaming ${mediaItem.id} -> ${Uri.parse(streamUrl!).path} (exp=${Uri.parse(streamUrl).queryParameters['expires']})');
+        audioSource = AudioSource.uri(
+          Uri.parse(streamUrl),
+          tag: mediaItem,
+        );
       }
-
-      // Kalau ada request yang lebih baru, abaikan hasil ini
-      if (requestId != _playRequestId) return;
-
-      logSuccess(
-          'Streaming ${mediaItem.id} -> ${Uri.parse(streamUrl!).path} (exp=${Uri.parse(streamUrl).queryParameters['expires']})');
 
       const int maxPlayerRetries = 3;
       int playerRetryCount = 0;
@@ -433,18 +459,15 @@ class MusicPlayerController extends GetxController {
         try {
           playerRetryCount++;
           await player.setAudioSources(
-            [
-              AudioSource.uri(
-                Uri.parse(streamUrl),
-                tag: mediaItem,
-              ),
-            ],
+            [audioSource],
             initialIndex: 0,
           );
           isAudioLoaded = true;
         } catch (playerErr, playerSt) {
+          final sourceLabel =
+              isOffline ? (mediaItem.extras?['url']) : streamUrl;
           logWarning(
-            'Gagal memuat audio source ($playerRetryCount/$maxPlayerRetries): $playerErr -> $streamUrl',
+            'Gagal memuat audio source ($playerRetryCount/$maxPlayerRetries): $playerErr -> $sourceLabel',
           );
 
           if (playerRetryCount >= maxPlayerRetries) {
@@ -517,11 +540,11 @@ class MusicPlayerController extends GetxController {
     String albumCover = '';
     if (album.image['default_cover'] != null) {
       albumCover = album.image['default_cover'].toString();
-    } else {
+    } else if (album.image['cover_1'] != null) {
       albumCover = album.image['cover_1'].toString();
     }
     final AlbumService albumService = Get.find<AlbumService>();
-    if (albumCover != '' && album.bgColor == 'ffffff') {
+    if (albumCover.isNotEmpty && album.bgColor == 'ffffff') {
       albumService.getDominantColorAlbum(
           albumCover: albumCover, albumId: album.uid);
     } else {
@@ -531,13 +554,15 @@ class MusicPlayerController extends GetxController {
 
   void openAlbum({required Album album}) {
     final audioStateController = Get.find<AudioStateController>();
-    final bool isPlayingAlbum = currentActivePlaylist.value?.uid == album.uid &&
+    final bool isOfflineAlbum = album.type.toLowerCase() == 'offline';
+    final bool isPlayingAlbum = !isOfflineAlbum &&
+        currentActivePlaylist.value?.uid == album.uid &&
         currentActivePlaylist.value?.type == album.type &&
         currentPlayingPlaylist.isNotEmpty;
-    final bool isAlreadyLoadedViewedAlbum =
+    final bool isAlreadyLoadedViewedAlbum = !isOfflineAlbum &&
         currentViewedAlbum.value?.uid == album.uid &&
-            currentViewedAlbum.value?.type == album.type &&
-            audioStateController.playlist.isNotEmpty;
+        currentViewedAlbum.value?.type == album.type &&
+        audioStateController.playlist.isNotEmpty;
 
     currentViewedAlbum.value = album;
     getDominantColorAlbum(album: album);
