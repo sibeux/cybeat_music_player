@@ -77,15 +77,18 @@ void albumMusicdeleteDialog({
                   Expanded(
                     child: InkWell(
                       onTap: () {
+                        final targetAlbum =
+                            musicPlayerController.currentViewedAlbum.value ??
+                                musicPlayerController
+                                    .currentActivePlaylist.value;
                         Get.back();
-                        musicPlayerController.clearCurrentMediaItem();
+                        if (musicPlayerController.getCurrentMediaItem?.id ==
+                            mediaItem.id) {
+                          musicPlayerController.clearCurrentMediaItem();
+                        }
                         deleteMusic(
-                          musicPlayerController
-                                  .currentActivePlaylist.value?.isEditable ??
-                              '',
-                          musicPlayerController
-                                  .currentActivePlaylist.value?.type ??
-                              '',
+                          targetAlbum?.isEditable ?? '',
+                          targetAlbum?.type ?? '',
                           mediaItem,
                           audioState,
                         );

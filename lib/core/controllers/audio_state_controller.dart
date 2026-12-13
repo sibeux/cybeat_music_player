@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:audio_service/audio_service.dart';
@@ -32,7 +33,15 @@ class AudioStateController extends GetxController {
   List<MediaItem> queue = [];
 
   /// Handler AudioService untuk notifikasi. Di-init di [onInit].
-  late CybeatAudioHandler audioHandler;
+  CybeatAudioHandler? audioHandler;
+
+  /// Completer sebagai sinyal bahwa [audioHandler] sudah siap dipakai.
+  /// Gunakan [waitForHandler()] di mana saja yang memerlukan audioHandler.
+  final Completer<void> _handlerReady = Completer<void>();
+
+  /// Tunggu hingga [audioHandler] selesai diinisialisasi oleh AudioService.init().
+  /// Aman dipanggil berkali-kali — langsung resolve jika sudah selesai.
+  Future<void> waitForHandler() => _handlerReady.future;
 
   var sampleRate = '--'.obs;
   var bitsPerRawSample = '--'.obs;
@@ -63,18 +72,102 @@ class AudioStateController extends GetxController {
   /// Menginisialisasi AudioPlayer dan mendaftarkan [CybeatAudioHandler] ke AudioService.
   /// Harus async karena [AudioService.init] adalah operasi async.
   /// Dipanggil dari [onInit] secara fire & forget agar tidak memblokir controller init.
+  /// Setelah selesai, [_handlerReady] di-complete agar [waitForHandler()] bisa resolve.
   Future<void> _initAudioService() async {
     final player = AudioPlayer();
     activePlayer.value = player;
 
-    // Daftarkan handler kustom ke AudioService.
-    // Handler ini yang mengontrol tombol di notifikasi dan lock screen.
-    // Lihat: lib/core/audio/cybeat_audio_handler.dart
-    audioHandler = await AudioService.init(
-      builder: () => CybeatAudioHandler(player),
-      config: cybeatAudioServiceConfig,
+    _listenToPlaybackEvents(player);
+
+    try {
+      // Daftarkan handler kustom ke AudioService.
+      // Handler ini yang mengontrol tombol di notifikasi dan lock screen.
+      // Lihat: lib/core/audio/cybeat_audio_handler.dart
+      audioHandler = await AudioService.init(
+        builder: () => CybeatAudioHandler(player),
+        config: cybeatAudioServiceConfig,
+      );
+
+      // Sinyal bahwa handler sudah siap — semua caller yang await waitForHandler() bisa lanjut.
+      _handlerReady.complete();
+      logInfo('[AudioService] CybeatAudioHandler berhasil diinisialisasi.');
+
+      // Edge case: jika player sudah playing sebelum handler selesai init
+      // (user play sangat cepat saat cold-start), trigger play() lewat handler
+      // agar AudioService memulai foreground service yang sebelumnya terlewat.
+      if (player.playing) {
+        audioHandler!.play();
+      }
+    } catch (e, st) {
+      logError('[AudioService] Gagal inisialisasi: $e', error: e, stack: st);
+      // Complete dengan error agar waitForHandler() tidak hang selamanya.
+      if (!_handlerReady.isCompleted) {
+        _handlerReady.completeError(e, st);
+      }
+    }
+  }
+
+  void _listenToPlaybackEvents(AudioPlayer player) {
+    // PlaybackEventStream, dia berfungsi untuk listen-
+    // player sedang dalam kondisi apa? Makanya listen ini bekerja berulang-ulang.
+    player.sequenceStateStream.listen(
+      (event) async {
+        // Kita hanya peduli saat ada item yang sedang diproses dan player siap memainkannya.
+        final currentMediaItem = musicPlayerController.getCurrentMediaItem;
+        if (currentMediaItem != null) {
+          final String currentMusicId = currentMediaItem.id;
+
+          // [CYBEAT-FLOW-001-A] Guard: cek apakah musik ini sudah pernah diproses.
+          // sequenceStateStream bisa emit berkali-kali (buffering, seeking, dll) untuk lagu
+          // yang sama. Tanpa guard ini, API akan dipanggil berulang-ulang.
+          // lastProcessedMusicId di-set SEBELUM proses dimulai untuk mencegah race condition.
+          // Lihat: docs/CYBEAT-FLOW-001_recent_codec_dominant_color.md
+          if (currentMusicId != lastProcessedMusicId &&
+              !(currentMediaItem.extras?['is_offline'] ?? false)) {
+            // Set ID terakhir DULUAN untuk mencegah pemanggilan berulang.
+            lastProcessedMusicId = currentMusicId;
+
+            // [CYBEAT-FLOW-001-B] Cek metadata codec dari data lokal (extras MediaItem).
+            // Tidak hit API. Hasilnya dikirim ke backend sebagai flag 'codec_exist'.
+            final isCodecExist = checkCodecAudio(
+              mediaItem: currentMediaItem,
+            );
+
+            // [CYBEAT-FLOW-001-C] Cek dominant color dari data lokal (extras MediaItem).
+            // Tidak hit API. Hasilnya dikirim ke backend sebagai flag 'dominant_color_exist'.
+            final isDominantColorExist = checkDominantColor(
+              mediaItem: currentMediaItem,
+            );
+
+            final bool isFromGdrive =
+                (currentMediaItem.extras?['original_source'] ?? '')
+                    .toString()
+                    .contains("drive.google.com");
+
+            // [CYBEAT-FLOW-001-D] Fire & forget — sengaja tanpa await.
+            // Agar stream listener tidak terblokir menunggu HTTP request selesai.
+            // Error ditangani di dalam setRecentsCodecDominantColor itu sendiri.
+            setRecentsCodecDominantColor(
+              musicId: int.tryParse(currentMusicId),
+              isCodecExist: isCodecExist,
+              isDominantColorExist: isDominantColorExist,
+              musicUrl: currentMediaItem.extras?['url'] ?? '',
+              imageUrl: currentMediaItem.artUri.toString(),
+              isFromGdrive: isFromGdrive,
+              albumId: int.tryParse(
+                      musicPlayerController.currentActivePlaylist.value?.uid ??
+                          "0") ??
+                  0,
+              albumType:
+                  musicPlayerController.currentActivePlaylist.value?.type ?? "",
+            );
+          }
+        }
+      },
+      onError: (Object e, StackTrace stackTrace) {
+        logError('A stream error occurred: $e');
+      },
     );
-    logInfo('[AudioService] CybeatAudioHandler berhasil diinisialisasi.');
   }
 
   @override
@@ -93,70 +186,6 @@ class AudioStateController extends GetxController {
     await activePlayer.value?.setAudioSources([]);
     // Reset ID saat player di-clear.
     lastProcessedMusicId = null;
-
-    // PlaybackEventStream, dia berfungsi untuk listen-
-    // player sedang dalam kondisi apa? Makanya listen ini bekerja berulang-ulang.
-    activePlayer.value?.sequenceStateStream.listen(
-      (event) async {
-        // Kita hanya peduli saat ada item yang sedang diproses dan player siap memainkannya.
-        final currentIndex = musicPlayerController.getCurrentMediaItem?.id;
-        if (currentIndex != null) {
-          final String currentMusicId =
-              musicPlayerController.getCurrentMediaItem!.id;
-
-          // [CYBEAT-FLOW-001-A] Guard: cek apakah musik ini sudah pernah diproses.
-          // sequenceStateStream bisa emit berkali-kali (buffering, seeking, dll) untuk lagu
-          // yang sama. Tanpa guard ini, API akan dipanggil berulang-ulang.
-          // lastProcessedMusicId di-set SEBELUM proses dimulai untuk mencegah race condition.
-          // Lihat: docs/CYBEAT-FLOW-001_recent_codec_dominant_color.md
-          if (currentMusicId != lastProcessedMusicId &&
-              !musicPlayerController
-                  .getCurrentMediaItem!.extras!['is_offline']) {
-            // Set ID terakhir DULUAN untuk mencegah pemanggilan berulang.
-            lastProcessedMusicId = currentMusicId;
-
-            // [CYBEAT-FLOW-001-B] Cek metadata codec dari data lokal (extras MediaItem).
-            // Tidak hit API. Hasilnya dikirim ke backend sebagai flag 'codec_exist'.
-            final isCodecExist = await checkCodecAudio(
-              mediaItem: musicPlayerController.getCurrentMediaItem!,
-            );
-
-            // [CYBEAT-FLOW-001-C] Cek dominant color dari data lokal (extras MediaItem).
-            // Tidak hit API. Hasilnya dikirim ke backend sebagai flag 'dominant_color_exist'.
-            final isDominantColorExist = await checkDominantColor(
-              mediaItem: musicPlayerController.getCurrentMediaItem!,
-            );
-
-            final bool isFromGdrive = musicPlayerController
-                .getCurrentMediaItem!.extras!['original_source']
-                .contains("drive.google.com");
-
-            // [CYBEAT-FLOW-001-D] Fire & forget — sengaja tanpa await.
-            // Agar stream listener tidak terblokir menunggu HTTP request selesai.
-            // Error ditangani di dalam setRecentsCodecDominantColor itu sendiri.
-            setRecentsCodecDominantColor(
-              musicId: int.tryParse(currentMusicId),
-              isCodecExist: isCodecExist,
-              isDominantColorExist: isDominantColorExist,
-              musicUrl:
-                  musicPlayerController.getCurrentMediaItem!.extras!['url'],
-              imageUrl:
-                  musicPlayerController.getCurrentMediaItem!.artUri.toString(),
-              isFromGdrive: isFromGdrive,
-              albumId: int.tryParse(
-                      musicPlayerController.currentActivePlaylist.value?.uid ??
-                          "0") ??
-                  0,
-              albumType:
-                  musicPlayerController.currentActivePlaylist.value?.type ?? "",
-            );
-          }
-        }
-      },
-      onError: (Object e, StackTrace stackTrace) {
-        logError('A stream error occurred: $e');
-      },
-    );
   }
 
   Future<void> init(Album list) async {
@@ -180,7 +209,6 @@ class AudioStateController extends GetxController {
           listData = RxList<dynamic>([]);
           isAlbumEmpty.value = true;
           playlist.value = <Music>[];
-          await activePlayer.value?.setAudioSources([]);
           return;
         }
         listData = musicDownloadController.musicOfflineList;
@@ -198,7 +226,6 @@ class AudioStateController extends GetxController {
           if (data.isEmpty) {
             isAlbumEmpty.value = true;
             playlist.value = <Music>[];
-            await activePlayer.value?.setAudioSources([]);
             return;
           }
           listData = [].obs; // inisialisasi dulu
@@ -210,7 +237,6 @@ class AudioStateController extends GetxController {
       if (listData.isEmpty) {
         isAlbumEmpty.value = true;
         playlist.value = <Music>[];
-        await activePlayer.value?.setAudioSources([]);
         return;
       }
       playlist.value = listData.map(
@@ -220,13 +246,9 @@ class AudioStateController extends GetxController {
               : item['uploader'].toString().trim() == ''
                   ? "Cybeat"
                   : item['uploader'];
-          final coverUrl = regexGdriveHostUrl(
-            url: item['cover'],
-            musicId: "0",
-            isAudio: false,
-          );
+          final coverUrl = (item['cover'] ?? '').toString();
           final String musicUrl = regexGdriveHostUrl(
-              url: type == 'offline' ? item['filePath'] : "",
+              url: type == 'offline' ? (item['filePath'] ?? '').toString() : "",
               musicId: item['id_music'].toString(),
               isAudioCached: item['cache_music_id'] != null ? true : false,
               isOffline: type == 'offline' ? true : false,
@@ -234,20 +256,21 @@ class AudioStateController extends GetxController {
           return Music(
               musicId: int.tryParse(item['id_music'].toString()) ?? 0,
               album: capitalizeEachWord(item['album'] ?? "Unknown Album"),
-              artist: capitalizeEachWord(item['artist']),
+              artist: capitalizeEachWord(item['artist'] ?? "Unknown Artist"),
               cover: coverUrl,
               linkDrive: musicUrl,
-              title: capitalizeEachWord(item['title']),
+              title: capitalizeEachWord(item['title'] ?? "Unknown Title"),
               extras: MusicExtras(
                 index: '${_nextMediaId++}',
                 musicId: item['id_music'].toString(),
-                discNumber: item['disc_number'],
+                discNumber:
+                    int.tryParse(item['disc_number']?.toString() ?? '') ?? 1,
                 musicUrl: musicUrl,
                 isFavorite: item['favorite'] == 'true' ? true : false,
                 musicPlaylistId: item['id_playlist_music'] ?? '',
                 originalSource: type != 'offline'
                     // ? "Cloud Storage"
-                    ? item['cover']
+                    ? coverUrl
                     : item['filePath'],
                 isCached: item['cache_music_id'] != null ||
                         coverUrl.toString().contains('cdncloudflare/')
@@ -298,7 +321,6 @@ class AudioStateController extends GetxController {
       FirebaseCrashlytics.instance.recordError(e, st, reason: e, fatal: false);
       isAlbumEmpty.value = true;
       playlist.value = <Music>[];
-      await activePlayer.value?.setAudioSources([]);
     } finally {
       if (currentSession == _currentFetchSession) {
         initAlbumLoading.value = false;
@@ -431,57 +453,71 @@ class AudioStateController extends GetxController {
     }
   }
 
-  Future<bool> checkCodecAudio({
+  bool checkCodecAudio({
     required MediaItem mediaItem,
-  }) async {
-    bitsPerRawSample.value = '--';
-    sampleRate.value = '--';
-    bitRate.value = '--';
+  }) {
     try {
-      final Map<String, dynamic> metadata = mediaItem.extras?['metadata'];
-      // Cek dulu apakah udah ada metadata atau belum?
-      // Cek juga apakah metadatanya memang sudah sesuai format?
-      final bool isMetadataExist = metadata['bits_per_raw_sample'] != '--' ||
-          metadata['sample_rate'] != '--' ||
-          metadata['codec_name'] != '--' ||
-          metadata['bit_rate'] != '--';
-      if (metadata['metadata_id_music'] != null && (isMetadataExist)) {
-        bitsPerRawSample.value = metadata['bits_per_raw_sample'];
-        sampleRate.value = metadata['sample_rate'];
-        bitRate.value = metadata['bit_rate'];
-        codecName.value = metadata['codec_name'];
-        musicQuality.value =
-            mediaItem.extras?['is_lossless'] ? 'lossless' : 'lossy';
-        // Kalo ada isinya, gak usah dicek.
-        return true;
-      } else {
-        return false;
+      final Map<String, dynamic>? metadata =
+          mediaItem.extras?['metadata'] as Map<String, dynamic>?;
+      if (metadata != null) {
+        final bool isMetadataExist = (metadata['codec_name'] != null ||
+                metadata['bits_per_raw_sample'] != null &&
+                    metadata['bits_per_raw_sample'] != '--') &&
+            (metadata['sample_rate'] != null &&
+                metadata['sample_rate'] != '--') &&
+            (metadata['codec_name'] != null &&
+                metadata['codec_name'] != '--') &&
+            (metadata['bit_rate'] != null && metadata['bit_rate'] != '--');
+
+        if (isMetadataExist) {
+          bitsPerRawSample.value = metadata['bits_per_raw_sample'].toString();
+          sampleRate.value = metadata['sample_rate'].toString();
+          bitRate.value = metadata['bit_rate'].toString();
+          codecName.value = metadata['codec_name'].toString();
+          musicQuality.value =
+              mediaItem.extras?['is_lossless'] == true ? 'lossless' : 'lossy';
+          return true;
+        }
       }
+      bitsPerRawSample.value = '--';
+      sampleRate.value = '--';
+      bitRate.value = '--';
+      codecName.value = '--';
+      musicQuality.value = '';
+      return false;
     } catch (e) {
       logError('Error onReadCodec: $e');
+      bitsPerRawSample.value = '--';
+      sampleRate.value = '--';
+      bitRate.value = '--';
+      codecName.value = '--';
+      musicQuality.value = '';
       return false;
     }
   }
 
-  Future<bool> checkDominantColor({
+  bool checkDominantColor({
     required MediaItem mediaItem,
-  }) async {
-    bgColor.value = '#000000';
-    textColor.value = '#ffffff';
+  }) {
     try {
-      final Map<String, dynamic> dominantColor =
-          mediaItem.extras?['dominant_color'];
-      final bool isDominantColorExist =
-          dominantColor['bg_color'] != '' && dominantColor['text_color'] != '';
-      if (isDominantColorExist) {
-        bgColor.value = dominantColor['bg_color'];
-        textColor.value = dominantColor['text_color'];
-        return true;
-      } else {
-        return false;
+      final Map<String, dynamic>? dominantColor =
+          mediaItem.extras?['dominant_color'] as Map<String, dynamic>?;
+      if (dominantColor != null) {
+        final String bg = dominantColor['bg_color']?.toString() ?? '';
+        final String text = dominantColor['text_color']?.toString() ?? '';
+        if (bg.isNotEmpty && text.isNotEmpty) {
+          bgColor.value = bg;
+          textColor.value = text;
+          return true;
+        }
       }
+      bgColor.value = '#000000';
+      textColor.value = '#ffffff';
+      return false;
     } catch (e, st) {
       logError('Error checkDominantColor: $e, st: $st');
+      bgColor.value = '#000000';
+      textColor.value = '#ffffff';
       return false;
     }
   }

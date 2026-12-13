@@ -72,37 +72,42 @@ Future<dynamic> albumMusicModal(
                   audioStateController: audioState,
                 ),
               ),
-              if (mediaItem.extras?['url'].contains('http') ||
-                  mediaItem.extras?['url'].contains('cdncloudflare/'))
-                AbsorbPointer(
-                  absorbing: mediaItem.extras?['is_downloaded'] ||
-                      musicDownloadController.dataProgressDownload[
-                                  mediaItem.extras?['music_id']] !=
-                              null &&
-                          musicDownloadController.dataProgressDownload[
-                                  mediaItem.extras?['music_id']]!['progress'] !=
-                              0.0,
-                  child: AlbumMusicEffectTapModal(
-                    child: Obx(
-                      () => ListTileBottomModal(
-                        title: musicDownloadController.dataProgressDownload[
-                                        mediaItem.extras?['music_id']] !=
-                                    null &&
-                                musicDownloadController.dataProgressDownload[
-                                            mediaItem.extras?['music_id']]![
-                                        'progress'] !=
-                                    0.0
-                            ? 'Downloading'
-                            : mediaItem.extras?['is_downloaded'] ?? false
-                                ? 'Downloaded'
-                                : 'Download',
-                        player: audioPlayer,
-                        mediaItem: mediaItem,
-                        index: index,
-                        audioStateController: audioState,
+              if ((mediaItem.extras?['is_offline'] != true) &&
+                  ((mediaItem.extras?['url']?.toString().contains('http') ??
+                          false) ||
+                      (mediaItem.extras?['url']
+                              ?.toString()
+                              .contains('cdncloudflare/') ??
+                          false)))
+                Obx(
+                  () {
+                    final String songId =
+                        (mediaItem.extras?['music_id'] ?? mediaItem.id)
+                            .toString();
+                    final bool isDownloading =
+                        musicDownloadController.dataProgressDownload[songId] !=
+                            null;
+                    final bool isDownloaded =
+                        musicDownloadController.isSongDownloaded(songId) ||
+                            (mediaItem.extras?['is_downloaded'] == true);
+
+                    return AbsorbPointer(
+                      absorbing: isDownloaded || isDownloading,
+                      child: AlbumMusicEffectTapModal(
+                        child: ListTileBottomModal(
+                          title: isDownloading
+                              ? 'Downloading'
+                              : isDownloaded
+                                  ? 'Downloaded'
+                                  : 'Download',
+                          player: audioPlayer,
+                          mediaItem: mediaItem,
+                          index: index,
+                          audioStateController: audioState,
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               AlbumMusicEffectTapModal(
                 child: ListTileBottomModal(

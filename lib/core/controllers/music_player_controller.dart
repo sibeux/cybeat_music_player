@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -6,6 +7,7 @@ import 'package:cybeat_music_player/common/utils/colorize_terminal.dart';
 import 'package:cybeat_music_player/common/utils/toast.dart';
 import 'package:cybeat_music_player/core/controllers/audio_state_controller.dart';
 import 'package:cybeat_music_player/core/models/album.dart';
+import 'package:cybeat_music_player/core/models/music.dart';
 import 'package:cybeat_music_player/core/networks/dio_client.dart';
 import 'package:cybeat_music_player/core/services/album_service.dart';
 import 'package:dio/dio.dart';
@@ -14,6 +16,8 @@ import 'package:just_audio/just_audio.dart';
 
 class MusicPlayerController extends GetxController {
   var currentActivePlaylist = Rx<Album?>(null);
+  var currentViewedAlbum = Rx<Album?>(null);
+  var currentPlayingPlaylist = RxList<Music>([]);
   final _currentMediaItem = Rx<MediaItem?>(null);
 
   final dio = DioClient().dio;
@@ -30,7 +34,17 @@ class MusicPlayerController extends GetxController {
   var numberOfError = 0;
   int currentIndexShuffle = 0;
   int _playRequestId = 0;
+
+  // --- CANCEL TOKENS ---
   CancelToken? _streamCancelToken;
+  CancelToken? _prefetchCancelToken;
+
+  // --- PRE-FETCH STATE ---
+  String? _prefetchedTrackId;
+  String? _prefetchedStreamUrl;
+  int? _prefetchedCandidateIndex;
+  bool _isPrefetching = false;
+  bool _hasTriggeredPrefetchForCurrentTrack = false;
 
   var currentMusicDuration = Duration.zero.obs;
   var currentMusicPosition = Duration.zero.obs;
@@ -45,9 +59,18 @@ class MusicPlayerController extends GetxController {
   StreamSubscription<PlayerException?>? playerErrorStreamSubscription;
 
   MediaItem? get getCurrentMediaItem => _currentMediaItem.value;
-  bool get isLastIndexMusic =>
-      Get.find<AudioStateController>().playlist.length ==
-      int.parse(getCurrentMediaItem!.extras!['index']) - 1 + 1;
+  Rx<MediaItem?> get rxCurrentMediaItem => _currentMediaItem;
+  bool get isLastIndexMusic {
+    final list = currentPlayingPlaylist.isNotEmpty
+        ? currentPlayingPlaylist
+        : Get.find<AudioStateController>().playlist;
+    if (getCurrentMediaItem == null ||
+        getCurrentMediaItem!.extras?['index'] == null) {
+      return false;
+    }
+    return list.length ==
+        int.parse(getCurrentMediaItem!.extras!['index']) - 1 + 1;
+  }
 
   // Dipakai di floating widget.
   double get sliderValue {
@@ -95,6 +118,7 @@ class MusicPlayerController extends GetxController {
 
       positionStreamSubscription = player.positionStream.listen((position) {
         updateCurrentMusicPosition(position);
+        _checkAndTriggerDynamicPrefetch();
       });
 
       bufferedStreamSubscription =
@@ -115,21 +139,11 @@ class MusicPlayerController extends GetxController {
         // di playMusicNow, kita tidak perlu mengupdate UI dari sequenceStateStream.
       });
 
-      playerErrorStreamSubscription = player.errorStream.listen((error) async {
+      playerErrorStreamSubscription = player.errorStream.listen((error) {
         logError(
-            'Player Error code: ${error.code}. Error message: ${error.message}. AudioSource index: ${error.index}');
-        if (error.index != null) {
-          numberOfError += 1;
-          logInfo('Trying to reload the audio source...');
-          await player.pause();
-          await Future.delayed(const Duration(milliseconds: 500));
-          await player.play();
-        }
-        if (numberOfError >= 5) {
-          logError('Too many errors, skipping playback.');
-          seekNextButton();
-          numberOfError = 0;
-        }
+          'Player Error code: ${error.code}. Error message: ${error.message}. AudioSource index: ${error.index}',
+          error: error,
+        );
       });
     }
   }
@@ -144,6 +158,8 @@ class MusicPlayerController extends GetxController {
 
   @override
   void onClose() {
+    _streamCancelToken?.cancel();
+    _prefetchCancelToken?.cancel();
     // Panggil fungsi cancel di onClose untuk pembersihan akhir
     _cancelSubscriptions();
     super.onClose();
@@ -181,14 +197,133 @@ class MusicPlayerController extends GetxController {
     currentMusicPlayerState.value = processingState ?? ProcessingState.idle;
     isMusicPlayingNow.value = state!.playing;
     
-    // Saat music telah selesai diputar, tunggu 0.5 detik dan ganti lagu berikutnya.
+    // Saat music telah selesai diputar, langsung beralih ke lagu berikutnya
+    // agar Android tidak menganggap service idle dan membunuh proses background.
     if (processingState == ProcessingState.completed && wasNotCompleted) {
-      await Future.delayed(const Duration(milliseconds: 500));
-      // Cek ulang apakah state masih completed. 
-      // Jika user menekan Next/Prev saat jeda 500ms, state sudah berubah (idle/loading)
-      if (currentMusicPlayerState.value == ProcessingState.completed) {
-        seekNextButton(isFromButton: false);
+      seekNextButton(isFromButton: false);
+    }
+  }
+
+  // ==========================================
+  // DYNAMIC PRE-FETCH LOGIC
+  // ==========================================
+  void _resetPrefetchState() {
+    _prefetchCancelToken?.cancel();
+    _prefetchCancelToken = null;
+    _prefetchedTrackId = null;
+    _prefetchedStreamUrl = null;
+    _prefetchedCandidateIndex = null;
+    _isPrefetching = false;
+    _hasTriggeredPrefetchForCurrentTrack = false;
+  }
+
+  Music? _getNextTrackCandidate() {
+    final playlist = currentPlayingPlaylist.isNotEmpty
+        ? currentPlayingPlaylist
+        : Get.find<AudioStateController>().playlist;
+    if (playlist.isEmpty || getCurrentMediaItem == null) return null;
+
+    final rawIndex = getCurrentMediaItem!.extras?['index'];
+    if (rawIndex == null) return null;
+
+    int currentIdx = int.tryParse(rawIndex.toString()) ?? 1;
+    int nextIndex = currentIdx; // 1-based index di extras
+
+    if (isShuffleEnabled.value) {
+      if (playlist.length <= 1) {
+        _prefetchedCandidateIndex = 0;
+        return playlist[0];
       }
+      final currentZeroIndex = currentIdx - 1;
+      final random = Random();
+      int randomCandidate =
+          (currentZeroIndex + 1 + random.nextInt(playlist.length - 1)) %
+              playlist.length;
+      _prefetchedCandidateIndex = randomCandidate;
+      return playlist[randomCandidate];
+    }
+
+    if (nextIndex >= playlist.length) {
+      if (repeatMode.value == 'all') {
+        nextIndex = 0;
+      } else {
+        return null;
+      }
+    }
+
+    _prefetchedCandidateIndex = nextIndex;
+    return playlist[nextIndex];
+  }
+
+  void _checkAndTriggerDynamicPrefetch() {
+    if (_hasTriggeredPrefetchForCurrentTrack || _isPrefetching) return;
+    if (repeatMode.value == 'one') return;
+
+    final duration = currentMusicDuration.value;
+    final position = currentMusicPosition.value;
+
+    if (duration == Duration.zero) return;
+
+    bool shouldTrigger = false;
+
+    if (duration.inSeconds <= 10) {
+      // Lagu sangat pendek (<= 10 detik): trigger segera setelah 500ms pemutaran
+      if (position.inMilliseconds >= 500) {
+        shouldTrigger = true;
+      }
+    } else if (duration.inSeconds <= 30) {
+      // Lagu pendek (10-30 detik): trigger di detik ke-1
+      if (position.inSeconds >= 1) {
+        shouldTrigger = true;
+      }
+    } else {
+      // Lagu normal / panjang (> 30 detik): trigger saat sisa durasi <= 30 detik
+      final remaining = duration - position;
+      if (remaining.inSeconds <= 30 && remaining.inSeconds > 0) {
+        shouldTrigger = true;
+      }
+    }
+
+    if (shouldTrigger) {
+      _hasTriggeredPrefetchForCurrentTrack = true;
+      _executePrefetchNextTrack();
+    }
+  }
+
+  Future<void> _executePrefetchNextTrack() async {
+    final nextTrack = _getNextTrackCandidate();
+    if (nextTrack == null) return;
+    if (nextTrack.extras?.isOffline == true) return;
+
+    final trackId = nextTrack.musicId.toString();
+    final url = nextTrack.extras?.musicUrl;
+    if (url == null || url.isEmpty) return;
+
+    _isPrefetching = true;
+    _prefetchCancelToken?.cancel();
+    _prefetchCancelToken = CancelToken();
+
+    try {
+      logInfo('⚡ [Pre-fetch] Memulai pre-fetch presigned URL untuk: ${nextTrack.title} ($trackId)');
+      final response = await dio.get(
+        url,
+        queryParameters: {'music_id': trackId},
+        cancelToken: _prefetchCancelToken,
+      );
+
+      final String? streamUrl = response.data?['stream_url'];
+      if (streamUrl != null && streamUrl.isNotEmpty) {
+        _prefetchedTrackId = trackId;
+        _prefetchedStreamUrl = streamUrl;
+        logSuccess('⚡ [Pre-fetch] Berhasil pre-fetch presigned URL untuk: $trackId');
+      }
+    } catch (e) {
+      if (e is DioException && e.type == DioExceptionType.cancel) {
+        return;
+      }
+      logWarning('⚠️ [Pre-fetch] Gagal pre-fetch $trackId: $e');
+    } finally {
+      _isPrefetching = false;
     }
   }
 
@@ -214,84 +349,155 @@ class MusicPlayerController extends GetxController {
     currentActivePlaylist.value = playlist;
   }
 
-  Future<void> setLastPlayingPlaylist() async {
-    // String endpoint = dotenv.env['PLAYLIST_API_URL'] ?? '';
-    // String api = '$endpoint?play_playlist=${currentActivePlaylist.value?.uid}';
-    try {
-      // await http.post(
-      //   Uri.parse(api),
-      // );
-      isNeedRebuildLastPlaylist.value = true;
-    } catch (e) {
-      logError('Error setLastPlayingPlaylist: $e');
-    }
-  }
-
   Future<void> playMusicNow({
     required AudioStateController audioStateController,
     required MediaItem mediaItem,
     bool isFromButton = true,
   }) async {
+    if (isFromButton) {
+      logInfo('User pressed PLAY: ${mediaItem.title}');
+    }
+
+    // Update UI state terlebih dahulu agar title/artist/cover langsung tampil.
     updateCurrentMediaItem(mediaItem);
+    currentMusicPosition.value = Duration.zero;
+    currentMusicBuffer.value = Duration.zero;
+    currentMusicDuration.value = mediaItem.duration ?? Duration.zero;
+    audioStateController.checkCodecAudio(mediaItem: mediaItem);
+    audioStateController.checkDominantColor(mediaItem: mediaItem);
+    audioStateController.audioHandler?.mediaItem.add(mediaItem);
 
     final player = audioStateController.activePlayer.value;
     if (player == null) return;
 
+    // Hentikan pemutaran audio lama seketika agar suara tidak terus berlanjut
+    // saat menunggu fetch stream_url / buffering audio baru.
+    player.stop();
+
     activateMusic();
 
     if (currentActivePlaylist.value?.type != 'offline') {
-      setLastPlayingPlaylist();
+      isNeedRebuildLastPlaylist.value = true;
     }
 
-    numberOfError = 0;
+    if (isFromButton) {
+      numberOfError = 0; // Hanya reset jika user berinteraksi manual (klik lagu / next manual)
+    }
 
+    // Batalkan request lagu sebelumnya dan ambil requestId sebelum await apapun,
+    // agar guard requestId aktif selama seluruh async flow.
     _streamCancelToken?.cancel();
-
     _streamCancelToken = CancelToken();
-
     final int requestId = ++_playRequestId;
 
+    final bool isOffline = mediaItem.extras?['is_offline'] == true;
+
+    // Cek ketersediaan URL dari Pre-fetch Cache (khusus online)
+    String? streamUrl;
+    if (!isOffline &&
+        _prefetchedTrackId == mediaItem.id &&
+        _prefetchedStreamUrl != null) {
+      streamUrl = _prefetchedStreamUrl;
+      logSuccess('⚡ [Cache Hit] Memutar langsung dari presigned pre-fetch URL: ${mediaItem.id}');
+    }
+
+    // Reset pre-fetch state untuk lagu yang baru aktif
+    _resetPrefetchState();
+
     try {
-      isWaitingGetMusicStreamUrl.value = true;
+      AudioSource audioSource;
 
-      // Segera stop dan reset progress bar ke 0 agar UI tidak terlihat delay/stuck
-      // saat menunggu response API.
-      await player.stop();
-      await player.setAudioSources([]);
-      await player.seek(Duration.zero);
+      if (isOffline) {
+        final String localFilePath = (mediaItem.extras?['url'] ?? '').toString();
+        if (localFilePath.isEmpty || !await File(localFilePath).exists()) {
+          throw Exception('File audio offline tidak ditemukan: $localFilePath');
+        }
+        if (requestId != _playRequestId) return;
 
-      final response = await dio.get(
-        mediaItem.extras!['url'],
-        queryParameters: {
-          'music_id': mediaItem.id,
-        },
-        cancelToken: _streamCancelToken,
-      );
+        logSuccess('Playing offline file ${mediaItem.id} -> $localFilePath');
+        audioSource = AudioSource.file(
+          localFilePath,
+          tag: mediaItem,
+        );
+      } else {
+        if (streamUrl == null) {
+          isWaitingGetMusicStreamUrl.value = true;
+          logInfo('⏳ [On-demand Fetch] Mengambil presigned URL untuk: ${mediaItem.id}');
 
-      // Kalau ada request yang lebih baru, abaikan hasil ini
-      if (requestId != _playRequestId) return;
+          final response = await dio.get(
+            mediaItem.extras!['url'],
+            queryParameters: {
+              'music_id': mediaItem.id,
+            },
+            cancelToken: _streamCancelToken,
+          );
 
-      final String streamUrl = response.data['stream_url'];
+          // Kalau ada request yang lebih baru, abaikan hasil ini
+          if (requestId != _playRequestId) return;
 
-      logSuccess(
-          'Streaming ${mediaItem.id} -> ${Uri.parse(streamUrl).path} (exp=${Uri.parse(streamUrl).queryParameters['expires']})');
+          streamUrl = response.data['stream_url'];
+        }
 
-      await player.setAudioSources(
-        [
-          AudioSource.uri(
-            Uri.parse(streamUrl),
-            tag: mediaItem,
-          ),
-        ],
-        initialIndex: 0,
-      );
+        // Kalau ada request yang lebih baru, abaikan hasil ini
+        if (requestId != _playRequestId) return;
+
+        logSuccess(
+            'Streaming ${mediaItem.id} -> ${Uri.parse(streamUrl!).path} (exp=${Uri.parse(streamUrl).queryParameters['expires']})');
+        audioSource = AudioSource.uri(
+          Uri.parse(streamUrl),
+          tag: mediaItem,
+        );
+      }
+
+      const int maxPlayerRetries = 3;
+      int playerRetryCount = 0;
+      bool isAudioLoaded = false;
+
+      while (!isAudioLoaded && playerRetryCount < maxPlayerRetries) {
+        if (requestId != _playRequestId) return;
+
+        try {
+          playerRetryCount++;
+          await player.setAudioSources(
+            [audioSource],
+            initialIndex: 0,
+          );
+          isAudioLoaded = true;
+        } catch (playerErr, playerSt) {
+          final sourceLabel =
+              isOffline ? (mediaItem.extras?['url']) : streamUrl;
+          logWarning(
+            'Gagal memuat audio source ($playerRetryCount/$maxPlayerRetries): $playerErr -> $sourceLabel',
+          );
+
+          if (playerRetryCount >= maxPlayerRetries) {
+            logError(
+              'Gagal setAudioSources setelah $maxPlayerRetries percobaan: $playerErr',
+              error: playerErr,
+              stack: playerSt,
+            );
+            rethrow;
+          }
+
+          // Backoff: 1s, 2s sebelum mencoba lagi
+          await Future.delayed(Duration(milliseconds: 1000 * playerRetryCount));
+        }
+      }
 
       // Double check lagi setelah proses async
       if (requestId != _playRequestId) return;
 
+      numberOfError = 0; // Reset counter saat pemutaran berhasil
       isWaitingGetMusicStreamUrl.value = false;
 
-      await player.play();
+      // Gunakan audioHandler.play() agar AudioService memulai foreground service notification.
+      // Jika handler belum siap (null pada cold-start sangat cepat), fallback ke player.play().
+      final handler = audioStateController.audioHandler;
+      if (handler != null) {
+        await handler.play();
+      } else {
+        await player.play();
+      }
     } catch (e, st) {
       if (requestId == _playRequestId) {
         isWaitingGetMusicStreamUrl.value = false;
@@ -300,19 +506,45 @@ class MusicPlayerController extends GetxController {
       // Kalau request sudah obsolete, tidak perlu dianggap error
       if (requestId != _playRequestId) return;
 
-      logError("Error playMusicNow: $e\n$st");
+      if (e is DioException && e.type == DioExceptionType.cancel) {
+        // Request dibatalkan (misal user ganti lagu lain sebelum selesai)
+        return;
+      }
+
+      numberOfError++;
+      logError("Gagal memutar lagu (${mediaItem.title}): $e", error: e, stack: st);
+
+      const int maxConsecutiveErrors = 3;
+      if (numberOfError < maxConsecutiveErrors) {
+        logWarning(
+            "Lagu gagal setelah 3x retry. Beralih ke lagu berikutnya (Lagu gagal berurutan: $numberOfError/$maxConsecutiveErrors)...");
+        showToast("Lagu bermasalah, memutar lagu berikutnya...");
+        await Future.delayed(const Duration(milliseconds: 1000));
+        if (requestId == _playRequestId) {
+          seekNextButton(isFromButton: false);
+        }
+      } else {
+        logError(
+            "Sudah $maxConsecutiveErrors lagu berturut-turut gagal. Koneksi internet/server terputus. Menghentikan player.");
+        showToast("Gagal memutar $maxConsecutiveErrors lagu berturut-turut. Periksa koneksi internet Anda.");
+        numberOfError = 0; // Reset agar pemutaran manual berikutnya bisa dicoba lagi
+      }
     }
+  }
+
+  void setPlayingPlaylist(List<Music> list) {
+    currentPlayingPlaylist.assignAll(list);
   }
 
   void getDominantColorAlbum({required Album album}) {
     String albumCover = '';
     if (album.image['default_cover'] != null) {
       albumCover = album.image['default_cover'].toString();
-    } else {
+    } else if (album.image['cover_1'] != null) {
       albumCover = album.image['cover_1'].toString();
     }
     final AlbumService albumService = Get.find<AlbumService>();
-    if (albumCover != '' && album.bgColor == 'ffffff') {
+    if (albumCover.isNotEmpty && album.bgColor == 'ffffff') {
       albumService.getDominantColorAlbum(
           albumCover: albumCover, albumId: album.uid);
     } else {
@@ -321,19 +553,35 @@ class MusicPlayerController extends GetxController {
   }
 
   void openAlbum({required Album album}) {
-    final String albumId = currentActivePlaylist.value?.uid ?? "";
-    final String albumType = currentActivePlaylist.value?.type ?? "";
     final audioStateController = Get.find<AudioStateController>();
-    // 1 - album
-    // 1 - playlist
-    if ((albumId != album.uid) || (albumType != album.type)) {
-      getDominantColorAlbum(album: album);
-      audioStateController.clear();
-      killMusic();
-      clearCurrentMediaItem();
+    final bool isOfflineAlbum = album.type.toLowerCase() == 'offline';
+    final bool isPlayingAlbum = !isOfflineAlbum &&
+        currentActivePlaylist.value?.uid == album.uid &&
+        currentActivePlaylist.value?.type == album.type &&
+        currentPlayingPlaylist.isNotEmpty;
+    final bool isAlreadyLoadedViewedAlbum = !isOfflineAlbum &&
+        currentViewedAlbum.value?.uid == album.uid &&
+        currentViewedAlbum.value?.type == album.type &&
+        audioStateController.playlist.isNotEmpty;
+
+    currentViewedAlbum.value = album;
+    getDominantColorAlbum(album: album);
+
+    if (isPlayingAlbum) {
+      // Jika album yang dibuka sedang aktif diputar, gunakan list yang sudah ada di memory
+      audioStateController.playlist.assignAll(currentPlayingPlaylist);
+      audioStateController.isAlbumEmpty.value = currentPlayingPlaylist.isEmpty;
+      audioStateController.initAlbumLoading.value = false;
+    } else if (isAlreadyLoadedViewedAlbum) {
+      // Jika album sama persis dengan yang terakhir dilihat dan datanya sudah ada di memory
+      audioStateController.isAlbumEmpty.value =
+          audioStateController.playlist.isEmpty;
+      audioStateController.initAlbumLoading.value = false;
+    } else {
+      // Hanya fetch dari API jika membuka album baru yang belum ada di memory
       audioStateController.init(album);
-      setActivePlaylist(album);
     }
+
     Get.toNamed(
       '/album_music',
       id: 1,
@@ -342,50 +590,52 @@ class MusicPlayerController extends GetxController {
 
   void seekNextButton(
       {bool isFromButton = true, bool isFromShuffleButton = false}) {
+    // Guard: jika bukan dari shuffle button, getCurrentMediaItem harus ada
+    // karena dipakai untuk menentukan posisi lagu berikutnya.
+    // isFromShuffleButton tidak butuh currentMediaItem (langsung mulai dari index acak).
+    if (!isFromShuffleButton && getCurrentMediaItem == null) return;
     int originalCurrentSongSequence = isFromShuffleButton
         ? 0
         : int.parse(getCurrentMediaItem!.extras!['index']) - 1;
-    final playlistLength = Get.find<AudioStateController>().playlist.length;
+    final playlist = currentPlayingPlaylist.isNotEmpty
+        ? currentPlayingPlaylist
+        : Get.find<AudioStateController>().playlist;
+    final playlistLength = playlist.length;
+    if (playlistLength == 0) return;
     final random = Random();
 
-    // if (isRepeatEnabled.value == 'one') {
-    //   int index = originalCurrentIndexSong;
-    //   final music = Get.find<AudioStateController>().playlist[index];
-    //   final mediaItem = MediaItem(
-    //     id: music.musicId.toString(),
-    //     title: music.title,
-    //     album: music.album,
-    //     artUri: Uri.parse(music.cover),
-    //     artist: music.artist,
-    //     extras: music.extras?.toMap() ?? {},
-    //   );
-    //   playMusicNow(
-    //     audioStateController: Get.find<AudioStateController>(),
-    //     mediaItem: mediaItem,
-    //     isFromButton: isFromButton,
-    //   );
-    //   return;
-    // }
-
-    if (!isShuffleEnabled.value) {
+    int index;
+    if (isShuffleEnabled.value || isFromShuffleButton) {
+      // Jika kita punya hasil pre-fetch yang valid untuk mode shuffle, gunakan index pre-fetch tersebut!
+      if (!isFromShuffleButton &&
+          _prefetchedCandidateIndex != null &&
+          _prefetchedTrackId != null &&
+          _prefetchedCandidateIndex! < playlistLength &&
+          playlist[_prefetchedCandidateIndex!].musicId.toString() ==
+              _prefetchedTrackId) {
+        index = _prefetchedCandidateIndex!;
+      } else {
+        index = playlistLength > 1
+            ? (originalCurrentSongSequence +
+                    1 +
+                    random.nextInt(playlistLength - 1)) %
+                playlistLength
+            : 0;
+      }
+    } else {
       originalCurrentSongSequence += 1;
-    }
-    int index = isShuffleEnabled.value || isFromShuffleButton
-        ? random.nextInt(
-            playlistLength) // 0 sampai 1000 (inklusif 0, eksklusif 1001)
-        : originalCurrentSongSequence;
-
-    if (!isShuffleEnabled.value &&
-        playlistLength < originalCurrentSongSequence + 1) {
-      if (repeatMode.value == 'all') {
-        originalCurrentSongSequence = 0;
-        index = 0;
+      index = originalCurrentSongSequence;
+      if (playlistLength < originalCurrentSongSequence + 1) {
+        if (repeatMode.value == 'all') {
+          originalCurrentSongSequence = 0;
+          index = 0;
+        }
       }
     }
 
     if (!(!isShuffleEnabled.value &&
         playlistLength < originalCurrentSongSequence + 1)) {
-      final music = Get.find<AudioStateController>().playlist[index];
+      final music = playlist[index];
       final mediaItem = MediaItem(
         id: music.musicId.toString(),
         title: music.title,
@@ -403,10 +653,14 @@ class MusicPlayerController extends GetxController {
   }
 
   void seekPreviousButton() {
+    if (getCurrentMediaItem == null) return;
     int currentIndex = int.parse(getCurrentMediaItem!.extras!['index']) - 1;
-    if (1 != currentIndex + 1) {
+    final playlist = currentPlayingPlaylist.isNotEmpty
+        ? currentPlayingPlaylist
+        : Get.find<AudioStateController>().playlist;
+    if (1 != currentIndex + 1 && playlist.isNotEmpty && currentIndex > 0) {
       currentIndex -= 1;
-      final music = Get.find<AudioStateController>().playlist[currentIndex];
+      final music = playlist[currentIndex];
       final mediaItem = MediaItem(
         id: music.musicId.toString(),
         title: music.title,
@@ -425,6 +679,7 @@ class MusicPlayerController extends GetxController {
 
   void toggleShuffleButton() {
     isShuffleEnabled.value = !isShuffleEnabled.value;
+    _resetPrefetchState();
     if (isShuffleEnabled.value) {
       showToast('Shuffle enabled');
     } else {
@@ -434,6 +689,7 @@ class MusicPlayerController extends GetxController {
 
   void toggleRepeatButton(String repeat) {
     repeatMode.value = repeat;
+    _resetPrefetchState();
     final player = Get.find<AudioStateController>().activePlayer.value;
     if (player != null) {
       if (repeat == 'one') {
