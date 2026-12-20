@@ -49,6 +49,11 @@ def convert_env_to_secret(input_file, output_file):
     print(f"Generated: {output_file}")
 
 
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
 if __name__ == "__main__":
     for input_file, output_file in zip(INPUT_FILES, OUTPUT_FILES):
-        convert_env_to_secret(input_file, output_file)
+        convert_env_to_secret(
+            os.path.join(PROJECT_ROOT, input_file),
+            os.path.join(PROJECT_ROOT, output_file),
+        )
