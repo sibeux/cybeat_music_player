@@ -75,8 +75,24 @@ class AlbumService extends GetxService {
     String api = getEndpoint('GDRIVE_API_URL');
 
     try {
-      final apiResponse = await http.get(Uri.parse(api));
-      gdriveApiKeyList.value = json.decode(apiResponse.body);
+      try {
+        final apiResponse = await http.get(
+          Uri.parse(api),
+          headers: const {'Accept': 'application/json'},
+        );
+        final body = apiResponse.body.trimLeft();
+        if (apiResponse.statusCode == 200 &&
+            (body.startsWith('[') || body.startsWith('{'))) {
+          gdriveApiKeyList.value = json.decode(body);
+        } else {
+          final preview = body.length > 200 ? body.substring(0, 200) : body;
+          logWarning(
+            'GDRIVE_API_URL returned non-JSON (status ${apiResponse.statusCode}): $preview',
+          );
+        }
+      } catch (e) {
+        logWarning('Failed to fetch GDRIVE_API_URL: $e');
+      }
       final response = await _albumRepository.fetchAlbums();
       final dataMap = response['data'] as Map<String, dynamic>?;
 
