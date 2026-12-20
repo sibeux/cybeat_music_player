@@ -1,4 +1,5 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:cybeat_music_player/common/utils/colorize_terminal.dart';
 import 'package:cybeat_music_player/core/controllers/music_player_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -24,9 +25,18 @@ class CybeatAudioHandler extends BaseAudioHandler {
 
     // Relay PlaybackEvent dari just_audio ke AudioService
     // agar status notifikasi (play/pause/buffering) selalu sync.
-    player.playbackEventStream.listen((event) {
-      playbackState.add(_transformEvent(event));
-    });
+    player.playbackEventStream.listen(
+      (event) {
+        playbackState.add(_transformEvent(event));
+      },
+      onError: (Object e, StackTrace st) {
+        logError(
+          '[AudioHandler] playbackEventStream error: $e',
+          error: e,
+          stack: st,
+        );
+      },
+    );
 
     // Relay MediaItem yang sedang diputar ke AudioService
     // agar judul, artis, dan cover di notifikasi terupdate.
@@ -59,7 +69,14 @@ class CybeatAudioHandler extends BaseAudioHandler {
   // ---------------------------------------------------------------------------
 
   @override
-  Future<void> play() => player.play();
+  Future<void> play() async {
+    try {
+      await player.play();
+    } catch (e, st) {
+      logError('[AudioHandler] play() error: $e', error: e, stack: st);
+      rethrow;
+    }
+  }
 
   @override
   Future<void> pause() => player.pause();
@@ -69,8 +86,10 @@ class CybeatAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> rewind() async {
-    await player.seek(Duration.zero, index: player.effectiveIndices.first);
-    player.play();
+    final indices = player.effectiveIndices;
+    if (indices.isEmpty) return;
+    await player.seek(Duration.zero, index: indices.first);
+    await player.play();
   }
 
   @override
@@ -119,11 +138,14 @@ class CybeatAudioHandler extends BaseAudioHandler {
           player.processingState == ProcessingState.buffering) {
         return MediaControl.play;
       }
+      if (!Get.isRegistered<MusicPlayerController>()) {
+        return player.playing ? MediaControl.pause : MediaControl.play;
+      }
       final controller = Get.find<MusicPlayerController>();
       if (controller.isMusicPlayingNow.value != true) {
         return MediaControl.play;
       } else if (player.processingState != ProcessingState.completed ||
-          controller.isLastIndexMusic == false) {
+          !controller.isLastIndexMusic) {
         return MediaControl.pause;
       } else {
         return MediaControl.rewind;
@@ -172,10 +194,10 @@ class CybeatAudioHandler extends BaseAudioHandler {
 AudioServiceConfig get cybeatAudioServiceConfig => AudioServiceConfig(
       androidNotificationChannelId: 'com.ryanheise.bg_demo.channel.audio',
       androidNotificationChannelName: 'Audio playback',
-      // androidNotificationOngoing: true DIHAPUS — konflik dengan androidStopForegroundOnPause: false.
-      // audio_service melempar AssertionError jika keduanya di-set bersamaan.
-      // androidStopForegroundOnPause: false sudah cukup menjaga service tetap foreground.
-      androidStopForegroundOnPause: false,
+      // androidNotificationOngoing: true membuat notifikasi tidak bisa di-swipe saat playing
+      // (dan otomatis menjadi dismissible saat paused karena androidStopForegroundOnPause: true).
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
       androidResumeOnClick: true,
       notificationColor: const Color(0xFF1E1E2E),
       // ic_notification: vector drawable monokrom di res/drawable/ic_notification.xml

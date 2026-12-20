@@ -13,6 +13,7 @@ import 'package:cybeat_music_player/core/models/music.dart';
 import 'package:cybeat_music_player/core/models/album.dart';
 import 'package:cybeat_music_player/core/models/music_extras.dart';
 import 'package:cybeat_music_player/core/repositories/audio_repository.dart';
+import 'package:dio/dio.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:get/get.dart';
 import 'package:just_audio/just_audio.dart';
@@ -54,6 +55,157 @@ class AudioStateController extends GetxController {
 
   var initAlbumLoading = false.obs;
   var isAlbumEmpty = false.obs;
+  var hasMoreSongs = false.obs;
+  var isLoadingMoreSongs = false.obs;
+  var totalSongsCount = 0.obs;
+
+  static const int v2PageSize = 50;
+  String? _nextCursor;
+  Album? _currentLoadedAlbum;
+  List<String> _uidDownloadedSongs = [];
+  CancelToken? _v2FetchCancelToken;
+
+  List<String> get uidDownloadedSongs => _uidDownloadedSongs;
+  Album? get currentLoadedAlbum => _currentLoadedAlbum;
+
+  bool supportsV2Type(String type) {
+    final normalized = type.toLowerCase();
+    return normalized == 'category' ||
+        normalized == 'playlist' ||
+        normalized == 'album';
+  }
+
+  Music mapSongItemToMusic(
+    dynamic item, {
+    required String type,
+    required List<String> downloadedIds,
+    required int indexNumber,
+  }) {
+    final String uploader = item['uploader'] == null
+        ? "Cybeat"
+        : item['uploader'].toString().trim() == ''
+            ? "Cybeat"
+            : item['uploader'].toString();
+    final coverUrl = (item['cover'] ?? '').toString();
+    final String musicUrl = regexGdriveHostUrl(
+      url: type == 'offline' ? (item['filePath'] ?? '').toString() : "",
+      musicId: item['id_music'].toString(),
+      isAudioCached: item['cache_music_id'] != null,
+      isOffline: type == 'offline',
+      isAudio: true,
+    );
+    return Music(
+      musicId: int.tryParse(item['id_music'].toString()) ?? 0,
+      album: capitalizeEachWord(item['album'] ?? "Unknown Album"),
+      artist: capitalizeEachWord(item['artist'] ?? "Unknown Artist"),
+      cover: coverUrl,
+      linkDrive: musicUrl,
+      title: capitalizeEachWord(item['title'] ?? "Unknown Title"),
+      extras: MusicExtras(
+        index: '$indexNumber',
+        musicId: item['id_music'].toString(),
+        discNumber: int.tryParse(item['disc_number']?.toString() ?? '') ?? 1,
+        musicUrl: musicUrl,
+        isFavorite: item['favorite'] == 'true',
+        musicPlaylistId: (item['id_playlist_music'] ?? '').toString(),
+        originalSource: type != 'offline' ? coverUrl : item['filePath'],
+        isCached: item['cache_music_id'] != null ||
+            coverUrl.toString().contains('cdncloudflare/'),
+        isLossless: item['music_quality'] == 'lossless',
+        metadata: MusicMetadata(
+          musicMetadataId: item['metadata_id_music'].toString(),
+          codecName: item['codec_name'] ?? '--',
+          sampleRate: item['sample_rate'] ?? '--',
+          bitRate: item['bit_rate'] ?? '--',
+          bitsPerSampleRaw: item['bits_per_raw_sample'] ?? '--',
+        ),
+        dominantColor: MusicDominantColor(
+          backgroundColor: item['bg_color'] ?? '',
+          textColor: item['text_color'] ?? '',
+        ),
+        uploader: uploader,
+        isDownloaded: type != 'offline' &&
+            downloadedIds.contains(item['id_music'].toString()),
+        isSuspicious: item['is_suspicious'] == 'true',
+        isOffline: type == 'offline',
+      ),
+    );
+  }
+
+  MediaItem musicToMediaItem(Music music) {
+    return MediaItem(
+      id: music.musicId.toString(),
+      title: music.title,
+      album: music.album,
+      artUri: Uri.parse(music.cover),
+      artist: music.artist,
+      extras: music.extras?.toMap() ?? {},
+    );
+  }
+
+  Future<bool> loadMoreSongs() async {
+    final album = _currentLoadedAlbum;
+    if (album == null) return false;
+    final String type = album.type.toLowerCase();
+    if (!supportsV2Type(type) ||
+        initAlbumLoading.value ||
+        isLoadingMoreSongs.value ||
+        !hasMoreSongs.value ||
+        _nextCursor == null ||
+        _nextCursor!.isEmpty) {
+      return false;
+    }
+
+    final int session = _currentFetchSession;
+    isLoadingMoreSongs.value = true;
+    try {
+      final responseBody = await audioRepository.getSongsV2(
+        albumType: type,
+        albumId: album.uid,
+        limit: v2PageSize,
+        cursor: _nextCursor,
+        includeTotal: false,
+        cancelToken: _v2FetchCancelToken,
+      );
+      if (session != _currentFetchSession) return false;
+
+      final List<dynamic> data =
+          (responseBody['data'] as List<dynamic>?) ?? <dynamic>[];
+      final Map<String, dynamic> meta =
+          (responseBody['meta'] as Map<String, dynamic>?) ?? {};
+
+      if (data.isNotEmpty) {
+        final newSongs = data
+            .map((item) => mapSongItemToMusic(
+                  item,
+                  type: type,
+                  downloadedIds: _uidDownloadedSongs,
+                  indexNumber: _nextMediaId++,
+                ))
+            .toList();
+        playlist.addAll(newSongs);
+        queue.addAll(newSongs.map(musicToMediaItem));
+        musicPlayerController.cacheSongs(newSongs);
+      }
+
+      _nextCursor = meta['next_cursor']?.toString();
+      hasMoreSongs.value = meta['has_more'] == true &&
+          _nextCursor != null &&
+          _nextCursor!.isNotEmpty;
+      return data.isNotEmpty;
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return false;
+      logWarning('loadMoreSongs failed: ${e.message}');
+      return false;
+    } catch (e) {
+      logWarning('loadMoreSongs error: $e');
+      return false;
+    } finally {
+      if (session == _currentFetchSession) {
+        isLoadingMoreSongs.value = false;
+      }
+    }
+  }
 
   RxList<Music> get getPlaylist => playlist;
 
@@ -191,6 +343,14 @@ class AudioStateController extends GetxController {
   Future<void> init(Album list) async {
     initAlbumLoading.value = true;
     isAlbumEmpty.value = false;
+    hasMoreSongs.value = false;
+    isLoadingMoreSongs.value = false;
+    totalSongsCount.value = 0;
+    _nextCursor = null;
+    _currentLoadedAlbum = list;
+    _v2FetchCancelToken?.cancel();
+    _v2FetchCancelToken = CancelToken();
+
     String type = list.type.toLowerCase();
     _nextMediaId = 1;
     _currentFetchSession++;
@@ -199,39 +359,72 @@ class AudioStateController extends GetxController {
     FirebaseCrashlytics.instance
         .log("Fetch music started for uid=${list.uid}&type=$type");
     try {
-      late RxList<dynamic> listData;
-      late List<dynamic> uidDownloadedSongs;
+      late List<dynamic> listData;
+      List<String> uidDownloadedSongs = [];
       if (type == 'offline') {
         final musicDownloadController = Get.find<MusicDownloadController>();
         await musicDownloadController.getDownloadedSongs();
         if (currentSession != _currentFetchSession) return;
         if (musicDownloadController.musicOfflineList.isEmpty) {
-          listData = RxList<dynamic>([]);
           isAlbumEmpty.value = true;
           playlist.value = <Music>[];
           return;
         }
         listData = musicDownloadController.musicOfflineList;
+        totalSongsCount.value = listData.length;
+      } else if (supportsV2Type(type)) {
+        final responseBody = await audioRepository.getSongsV2(
+          albumType: type,
+          albumId: list.uid,
+          limit: v2PageSize,
+          includeTotal: true,
+          cancelToken: _v2FetchCancelToken,
+        );
+        if (currentSession != _currentFetchSession) return;
+        final prefs = await SharedPreferences.getInstance();
+        if (currentSession != _currentFetchSession) return;
+        uidDownloadedSongs = prefs.getStringList('uidDownloadedSongs') ?? [];
+        _uidDownloadedSongs = uidDownloadedSongs;
+
+        final List<dynamic> data =
+            (responseBody['data'] as List<dynamic>?) ?? <dynamic>[];
+        final Map<String, dynamic> meta =
+            (responseBody['meta'] as Map<String, dynamic>?) ?? {};
+
+        _nextCursor = meta['next_cursor']?.toString();
+        hasMoreSongs.value = meta['has_more'] == true &&
+            _nextCursor != null &&
+            _nextCursor!.isNotEmpty;
+        totalSongsCount.value =
+            int.tryParse(meta['total']?.toString() ?? '') ?? data.length;
+
+        if (data.isEmpty) {
+          isAlbumEmpty.value = true;
+          playlist.value = <Music>[];
+          return;
+        }
+        listData = data;
       } else {
         final responseBody = await audioRepository.getSongs(
           albumType: type,
           albumId: list.uid,
         );
         if (currentSession != _currentFetchSession) return;
-        if (responseBody.isNotEmpty && type != 'offline') {
+        if (responseBody.isNotEmpty) {
           final prefs = await SharedPreferences.getInstance();
           if (currentSession != _currentFetchSession) return;
           uidDownloadedSongs = prefs.getStringList('uidDownloadedSongs') ?? [];
-          List<dynamic> data = responseBody['data'] as List<dynamic>;
+          _uidDownloadedSongs = uidDownloadedSongs;
+          List<dynamic> data = (responseBody['data'] as List<dynamic>?) ?? [];
           if (data.isEmpty) {
             isAlbumEmpty.value = true;
             playlist.value = <Music>[];
             return;
           }
-          listData = [].obs; // inisialisasi dulu
-          listData.assignAll(data); // assign dari List biasa
+          listData = data;
+          totalSongsCount.value = data.length;
         } else {
-          listData = RxList<dynamic>([]);
+          listData = [];
         }
       }
       if (listData.isEmpty) {
@@ -239,82 +432,23 @@ class AudioStateController extends GetxController {
         playlist.value = <Music>[];
         return;
       }
-      playlist.value = listData.map(
-        (item) {
-          final String uploader = item['uploader'] == null
-              ? "Cybeat"
-              : item['uploader'].toString().trim() == ''
-                  ? "Cybeat"
-                  : item['uploader'];
-          final coverUrl = (item['cover'] ?? '').toString();
-          final String musicUrl = regexGdriveHostUrl(
-              url: type == 'offline' ? (item['filePath'] ?? '').toString() : "",
-              musicId: item['id_music'].toString(),
-              isAudioCached: item['cache_music_id'] != null ? true : false,
-              isOffline: type == 'offline' ? true : false,
-              isAudio: true);
-          return Music(
-              musicId: int.tryParse(item['id_music'].toString()) ?? 0,
-              album: capitalizeEachWord(item['album'] ?? "Unknown Album"),
-              artist: capitalizeEachWord(item['artist'] ?? "Unknown Artist"),
-              cover: coverUrl,
-              linkDrive: musicUrl,
-              title: capitalizeEachWord(item['title'] ?? "Unknown Title"),
-              extras: MusicExtras(
-                index: '${_nextMediaId++}',
-                musicId: item['id_music'].toString(),
-                discNumber:
-                    int.tryParse(item['disc_number']?.toString() ?? '') ?? 1,
-                musicUrl: musicUrl,
-                isFavorite: item['favorite'] == 'true' ? true : false,
-                musicPlaylistId: item['id_playlist_music'] ?? '',
-                originalSource: type != 'offline'
-                    // ? "Cloud Storage"
-                    ? coverUrl
-                    : item['filePath'],
-                isCached: item['cache_music_id'] != null ||
-                        coverUrl.toString().contains('cdncloudflare/')
-                    ? true
-                    : false,
-                isLossless: item['music_quality'] == 'lossless' ? true : false,
-                metadata: MusicMetadata(
-                  // metadata_id_music dibiarkan null gpp kalo kosong.
-                  // Buat cek di onReadCodec.
-                  musicMetadataId: item['metadata_id_music'].toString(),
-                  codecName: item['codec_name'] ?? '--',
-                  sampleRate: item['sample_rate'] ?? '--',
-                  bitRate: item['bit_rate'] ?? '--',
-                  bitsPerSampleRaw: item['bits_per_raw_sample'] ?? '--',
-                ),
-                dominantColor: MusicDominantColor(
-                  backgroundColor: item['bg_color'] ?? '',
-                  textColor: item['text_color'] ?? '',
-                ),
-                uploader: uploader,
-                isDownloaded: type != 'offline'
-                    // List uidDownloadedSongs itu save value String.
-                    // Karena item['id_music'] itu int, jadi harus di-convert dulu ke String sebelum cek contains.
-                    ? uidDownloadedSongs.contains(item['id_music'].toString())
-                        ? true
-                        : false
-                    : false,
-                isSuspicious: item['is_suspicious'] == 'true' ? true : false,
-                isOffline: type == 'offline' ? true : false,
-              ));
-        },
-      ).toList();
-      queue = playlist
-          .map(
-            (music) => MediaItem(
-              id: music.musicId.toString(),
-              title: music.title,
-              album: music.album,
-              artUri: Uri.parse(music.cover),
-              artist: music.artist,
-              extras: music.extras?.toMap() ?? {},
-            ),
-          )
+      final mapped = listData
+          .map((item) => mapSongItemToMusic(
+                item,
+                type: type,
+                downloadedIds: uidDownloadedSongs,
+                indexNumber: _nextMediaId++,
+              ))
           .toList();
+      playlist.value = mapped;
+      musicPlayerController.cacheSongs(mapped);
+      queue = mapped.map(musicToMediaItem).toList();
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return;
+      if (currentSession != _currentFetchSession) return;
+      logError('Error loading audio source (Dio): ${e.message}');
+      isAlbumEmpty.value = true;
+      playlist.value = <Music>[];
     } catch (e, st) {
       if (currentSession != _currentFetchSession) return;
       logError('Error loading audio source: $e, st:$st');

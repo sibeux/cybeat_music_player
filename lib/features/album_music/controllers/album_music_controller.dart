@@ -159,7 +159,25 @@ class AlbumMusicController extends GetxController {
     }
   }
 
-  void onLoading(RefreshController refreshController) {
+  Future<void> onLoading(RefreshController refreshController) async {
+    if (audioStateController.hasMoreSongs.value) {
+      final loaded = await audioStateController.loadMoreSongs();
+      if (loaded) {
+        if (textValue.value.isNotEmpty) {
+          filterAlbum(textValue.value);
+        }
+        jumlahMusicDitampilkan.value = audioStateController.playlist.length;
+        if (audioStateController.hasMoreSongs.value) {
+          refreshController.loadComplete();
+        } else {
+          refreshController.loadNoData();
+        }
+      } else {
+        refreshController.loadNoData();
+      }
+      return;
+    }
+
     if (!underLoadingFetchMusic && sisaJumlahMusicTersedia == 0) {
       refreshController.loadNoData();
     } else {
