@@ -153,6 +153,7 @@ class MusicPlayerController extends GetxController {
     positionStreamSubscription?.cancel();
     bufferedStreamSubscription?.cancel();
     sequenceStateStreamSubscription?.cancel();
+    playerStateStreamSubscription?.cancel();
     playerErrorStreamSubscription?.cancel();
   }
 
@@ -370,9 +371,16 @@ class MusicPlayerController extends GetxController {
     final player = audioStateController.activePlayer.value;
     if (player == null) return;
 
+    // Batalkan request lagu sebelumnya dan ambil requestId sebelum await apapun,
+    // agar guard requestId aktif selama seluruh async flow.
+    _streamCancelToken?.cancel();
+    _streamCancelToken = CancelToken();
+    final int requestId = ++_playRequestId;
+
     // Hentikan pemutaran audio lama seketika agar suara tidak terus berlanjut
     // saat menunggu fetch stream_url / buffering audio baru.
-    player.stop();
+    await player.stop();
+    if (requestId != _playRequestId) return;
 
     activateMusic();
 
@@ -383,12 +391,6 @@ class MusicPlayerController extends GetxController {
     if (isFromButton) {
       numberOfError = 0; // Hanya reset jika user berinteraksi manual (klik lagu / next manual)
     }
-
-    // Batalkan request lagu sebelumnya dan ambil requestId sebelum await apapun,
-    // agar guard requestId aktif selama seluruh async flow.
-    _streamCancelToken?.cancel();
-    _streamCancelToken = CancelToken();
-    final int requestId = ++_playRequestId;
 
     final bool isOffline = mediaItem.extras?['is_offline'] == true;
 

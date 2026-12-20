@@ -40,31 +40,61 @@ class _RecentsMusicScreenState extends State<RecentsMusicScreen> {
       final response = await http.get(Uri.parse(url));
 
       if (response.statusCode >= 400) {
+        final msg =
+            'Failed to load recents (HTTP ${response.statusCode}): ${response.body}';
+        logError(msg);
+        if (!mounted) return;
         setState(() {
           _error = 'Failed to load items';
+          isLoading = false;
         });
+        return;
       }
 
-      if (response.body == 'null') {
+      if (response.body.trim().isEmpty || response.body.trim() == 'null') {
+        if (!mounted) return;
         setState(() {
           isLoading = false;
         });
         return;
       }
 
-      final List<dynamic> listData = json.decode(response.body);
+      final dynamic decoded = json.decode(response.body);
+      List<dynamic> listData = [];
+
+      if (decoded is List) {
+        listData = decoded;
+      } else if (decoded is Map<String, dynamic>) {
+        if (decoded['data'] is List) {
+          listData = decoded['data'] as List<dynamic>;
+        } else if (decoded['status'] == 'error' ||
+            decoded.containsKey('error')) {
+          final msg = 'Recents API returned error: $decoded';
+          logError(msg);
+          if (!mounted) return;
+          setState(() {
+            _error = decoded['message']?.toString() ??
+                decoded['error']?.toString() ??
+                'Failed to load items';
+            isLoading = false;
+          });
+          return;
+        }
+      }
+
       final List<Music> loadedItems = [];
 
       for (final item in listData) {
+        if (item is! Map) continue;
         loadedItems.add(
           Music(
-            musicId: int.tryParse(item['id_music']) ?? 0,
-            title: item['title'],
-            artist: item['artist'],
-            album: item['album'] ?? "Unknown Album",
+            musicId: int.tryParse(item['id_music']?.toString() ?? '') ?? 0,
+            title: item['title']?.toString() ?? 'Unknown Title',
+            artist: item['artist']?.toString() ?? 'Unknown Artist',
+            album: item['album']?.toString() ?? 'Unknown Album',
             cover: regexGdriveHostUrl(
-              url: item['cover'],
-              musicId: "0",
+              url: item['cover']?.toString() ?? '',
+              musicId: '0',
               isAudio: false,
             ),
             linkDrive: '',
@@ -72,16 +102,18 @@ class _RecentsMusicScreenState extends State<RecentsMusicScreen> {
         );
       }
 
+      if (!mounted) return;
       setState(() {
         _musicItems = loadedItems;
         isLoading = false;
       });
-    } catch (e) {
-      setState(
-        () {
-          _error = e.toString();
-        },
-      );
+    } catch (e, st) {
+      logError('Error loading recents music: $e', error: e, stack: st);
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        isLoading = false;
+      });
     }
   }
 
@@ -110,9 +142,8 @@ class _RecentsMusicScreenState extends State<RecentsMusicScreen> {
     }
 
     if (_error != null) {
-      logError(_error!);
-      content = Padding(
-        padding: const EdgeInsets.all(20.0),
+      content = const Padding(
+        padding: EdgeInsets.all(20.0),
         child: Center(
           child: Text("Error occured. Try Again later."),
         ),
