@@ -38,6 +38,8 @@ class MusicPlayerController extends GetxController {
   // --- CANCEL TOKENS ---
   CancelToken? _streamCancelToken;
   CancelToken? _prefetchCancelToken;
+  CancelToken? _queueIdsCancelToken;
+  CancelToken? _metadataPrefetchCancelToken;
 
   // --- PRE-FETCH STATE ---
   String? _prefetchedTrackId;
@@ -45,6 +47,219 @@ class MusicPlayerController extends GetxController {
   int? _prefetchedCandidateIndex;
   bool _isPrefetching = false;
   bool _hasTriggeredPrefetchForCurrentTrack = false;
+
+  // --- V2 FULL-CATALOG ID QUEUE STATE ---
+  final List<int> _queueIds = [];
+  final List<int> _shuffledQueueIds = [];
+  final Map<int, Music> _songCache = {};
+  String? _queueContextKey;
+  static const int _metadataPrefetchBatch = 25;
+  static const int _metadataPrefetchThreshold = 5;
+
+  bool get _isIdQueueActive => _queueIds.isNotEmpty;
+  List<int> get _activeQueueIds =>
+      isShuffleEnabled.value ? _shuffledQueueIds : _queueIds;
+
+  void cacheSongs(List<Music> items) {
+    for (final item in items) {
+      if (item.musicId > 0) {
+        _songCache[item.musicId] = item;
+      }
+    }
+  }
+
+  List<int> _shuffleIds(List<int> source) {
+    final copy = List<int>.from(source);
+    final random = Random();
+    for (int i = copy.length - 1; i > 0; i--) {
+      final j = random.nextInt(i + 1);
+      final tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  void _rebuildShuffledQueueIds(int? anchorId) {
+    if (_queueIds.isEmpty) {
+      _shuffledQueueIds.clear();
+      return;
+    }
+    if (anchorId != null && _queueIds.contains(anchorId)) {
+      final others = _queueIds.where((id) => id != anchorId).toList();
+      _shuffledQueueIds
+        ..clear()
+        ..add(anchorId)
+        ..addAll(_shuffleIds(others));
+    } else {
+      _shuffledQueueIds
+        ..clear()
+        ..addAll(_shuffleIds(_queueIds));
+    }
+  }
+
+  void _clearIdQueue() {
+    _queueIdsCancelToken?.cancel();
+    _queueIdsCancelToken = null;
+    _metadataPrefetchCancelToken?.cancel();
+    _metadataPrefetchCancelToken = null;
+    _queueIds.clear();
+    _shuffledQueueIds.clear();
+    _queueContextKey = null;
+  }
+
+  List<int> _collectUpcomingIds(int currentId, int count) {
+    final list = _activeQueueIds;
+    if (list.isEmpty) return [];
+    final startIdx = list.indexOf(currentId);
+    if (startIdx == -1) return [];
+
+    final upcoming = <int>[];
+    final maxSteps = min(count, list.length - 1);
+    int i = startIdx;
+    for (int step = 0; step < maxSteps; step++) {
+      i++;
+      if (i >= list.length) {
+        if (repeatMode.value == 'all' || repeatMode.value == 'one') {
+          i = 0;
+        } else {
+          break;
+        }
+      }
+      if (i == startIdx) break;
+      upcoming.add(list[i]);
+    }
+    return upcoming;
+  }
+
+  Future<void> _prefetchUpcomingMetadata(int currentId) async {
+    if (!_isIdQueueActive) return;
+    final windowIds = _collectUpcomingIds(currentId, _metadataPrefetchBatch);
+    if (windowIds.isEmpty) return;
+
+    final nearWindow = windowIds.take(_metadataPrefetchThreshold).toList();
+    final missingNear = nearWindow.any((id) => !_songCache.containsKey(id));
+    final missingIds = windowIds.where((id) => !_songCache.containsKey(id)).toList();
+    if (missingIds.isEmpty) return;
+    if (!missingNear && missingIds.length < _metadataPrefetchBatch) return;
+
+    _metadataPrefetchCancelToken?.cancel();
+    final cancelToken = CancelToken();
+    _metadataPrefetchCancelToken = cancelToken;
+
+    try {
+      final audioState = Get.find<AudioStateController>();
+      final albumType = currentActivePlaylist.value?.type.toLowerCase() ?? '';
+      final rows = await audioState.audioRepository.getSongsByIdsV2(
+        ids: missingIds.take(_metadataPrefetchBatch).toList(),
+        cancelToken: cancelToken,
+      );
+      if (_metadataPrefetchCancelToken != cancelToken) return;
+      final hydrated = rows
+          .map((row) => audioState.mapSongItemToMusic(
+                row,
+                type: albumType,
+                downloadedIds: audioState.uidDownloadedSongs,
+                indexNumber: 1,
+              ))
+          .toList();
+      cacheSongs(hydrated);
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return;
+      logWarning('Metadata prefetch failed: ${e.message}');
+    } catch (e) {
+      logWarning('Metadata prefetch error: $e');
+    }
+  }
+
+  Future<void> _fetchQueueIdsForAlbum(Album album) async {
+    final audioState = Get.find<AudioStateController>();
+    final type = album.type.toLowerCase();
+    if (!audioState.supportsV2Type(type)) return;
+
+    final contextKey = '$type:${album.uid}';
+    _queueIdsCancelToken?.cancel();
+    final cancelToken = CancelToken();
+    _queueIdsCancelToken = cancelToken;
+    _queueContextKey = contextKey;
+
+    try {
+      final ids = await audioState.audioRepository.getSongIdsV2(
+        albumType: type,
+        albumId: album.uid,
+        cancelToken: cancelToken,
+      );
+      if (_queueIdsCancelToken != cancelToken || _queueContextKey != contextKey) {
+        return;
+      }
+      if (ids.isEmpty) return;
+
+      _queueIds
+        ..clear()
+        ..addAll(ids);
+      final currentId = int.tryParse(getCurrentMediaItem?.id ?? '');
+      if (isShuffleEnabled.value) {
+        _rebuildShuffledQueueIds(currentId);
+      }
+      if (currentId != null) {
+        unawaited(_prefetchUpcomingMetadata(currentId));
+      }
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return;
+      logWarning('getSongIdsV2 failed for $contextKey: ${e.message}');
+    }
+  }
+
+  Future<void> _resolveAndPlayById(
+    int targetId, {
+    required bool isFromButton,
+  }) async {
+    final audioState = Get.find<AudioStateController>();
+    final cached = _songCache[targetId];
+    if (cached != null) {
+      final mediaItem = audioState.musicToMediaItem(cached);
+      await playMusicNow(
+        audioStateController: audioState,
+        mediaItem: mediaItem,
+        isFromButton: isFromButton,
+      );
+      unawaited(_prefetchUpcomingMetadata(targetId));
+      return;
+    }
+
+    final upcoming = _collectUpcomingIds(targetId, _metadataPrefetchBatch - 1)
+        .where((id) => !_songCache.containsKey(id))
+        .toList();
+    final idsToFetch = [targetId, ...upcoming].take(_metadataPrefetchBatch).toList();
+    isWaitingGetMusicStreamUrl.value = true;
+    try {
+      final albumType = currentActivePlaylist.value?.type.toLowerCase() ?? '';
+      final rows = await audioState.audioRepository.getSongsByIdsV2(ids: idsToFetch);
+      final hydrated = rows
+          .map((row) => audioState.mapSongItemToMusic(
+                row,
+                type: albumType,
+                downloadedIds: audioState.uidDownloadedSongs,
+                indexNumber: 1,
+              ))
+          .toList();
+      cacheSongs(hydrated);
+      final resolved = _songCache[targetId];
+      if (resolved != null) {
+        final mediaItem = audioState.musicToMediaItem(resolved);
+        await playMusicNow(
+          audioStateController: audioState,
+          mediaItem: mediaItem,
+          isFromButton: isFromButton,
+        );
+      } else {
+        isWaitingGetMusicStreamUrl.value = false;
+      }
+    } catch (e) {
+      isWaitingGetMusicStreamUrl.value = false;
+      logError('Failed to resolve song metadata for ID $targetId: $e');
+    }
+  }
 
   var currentMusicDuration = Duration.zero.obs;
   var currentMusicPosition = Duration.zero.obs;
@@ -347,6 +562,15 @@ class MusicPlayerController extends GetxController {
   void setActivePlaylist(Album playlist) {
     // Setiap album/playlist yang di-play akan disimpan di currentPlaylistPlay.
     // Isinya hanya 1, yaitu album/playlist yang sedang di-play.
+    final type = playlist.type.toLowerCase();
+    final newKey = '$type:${playlist.uid}';
+    if (_queueContextKey != newKey) {
+      _clearIdQueue();
+      final audioState = Get.find<AudioStateController>();
+      if (audioState.supportsV2Type(type)) {
+        unawaited(_fetchQueueIdsForAlbum(playlist));
+      }
+    }
     currentActivePlaylist.value = playlist;
   }
 
@@ -536,6 +760,7 @@ class MusicPlayerController extends GetxController {
 
   void setPlayingPlaylist(List<Music> list) {
     currentPlayingPlaylist.assignAll(list);
+    cacheSongs(list);
   }
 
   void getDominantColorAlbum({required Album album}) {
@@ -592,6 +817,35 @@ class MusicPlayerController extends GetxController {
 
   void seekNextButton(
       {bool isFromButton = true, bool isFromShuffleButton = false}) {
+    // Jika full-catalog ID queue (v2) sudah siap, gunakan seluruh daftar ID (termasuk shuffle penuh)
+    if (_isIdQueueActive) {
+      final list = _activeQueueIds;
+      if (isFromShuffleButton) {
+        isShuffleEnabled.value = true;
+        _rebuildShuffledQueueIds(null);
+        unawaited(_resolveAndPlayById(_activeQueueIds.first,
+            isFromButton: isFromButton));
+        return;
+      }
+      final currentId = int.tryParse(getCurrentMediaItem?.id ?? '');
+      if (currentId != null) {
+        final idx = list.indexOf(currentId);
+        if (idx != -1) {
+          int nextIdx = idx + 1;
+          if (nextIdx >= list.length) {
+            if (repeatMode.value == 'all' || repeatMode.value == 'one') {
+              nextIdx = 0;
+            } else {
+              return;
+            }
+          }
+          unawaited(_resolveAndPlayById(list[nextIdx],
+              isFromButton: isFromButton));
+          return;
+        }
+      }
+    }
+
     // Guard: jika bukan dari shuffle button, getCurrentMediaItem harus ada
     // karena dipakai untuk menentukan posisi lagu berikutnya.
     // isFromShuffleButton tidak butuh currentMediaItem (langsung mulai dari index acak).
@@ -656,6 +910,17 @@ class MusicPlayerController extends GetxController {
 
   void seekPreviousButton() {
     if (getCurrentMediaItem == null) return;
+    if (_isIdQueueActive) {
+      final currentId = int.tryParse(getCurrentMediaItem!.id);
+      if (currentId != null) {
+        final list = _activeQueueIds;
+        final idx = list.indexOf(currentId);
+        if (idx > 0) {
+          unawaited(_resolveAndPlayById(list[idx - 1], isFromButton: true));
+          return;
+        }
+      }
+    }
     int currentIndex = int.parse(getCurrentMediaItem!.extras!['index']) - 1;
     final playlist = currentPlayingPlaylist.isNotEmpty
         ? currentPlayingPlaylist
@@ -683,6 +948,13 @@ class MusicPlayerController extends GetxController {
     isShuffleEnabled.value = !isShuffleEnabled.value;
     _resetPrefetchState();
     if (isShuffleEnabled.value) {
+      if (_isIdQueueActive) {
+        final currentId = int.tryParse(getCurrentMediaItem?.id ?? '');
+        _rebuildShuffledQueueIds(currentId);
+        if (currentId != null) {
+          unawaited(_prefetchUpcomingMetadata(currentId));
+        }
+      }
       showToast('Shuffle enabled');
     } else {
       showToast('Shuffle disabled');

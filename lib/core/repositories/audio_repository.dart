@@ -8,6 +8,17 @@ import 'package:dio/dio.dart';
 class AudioRepository {
   final dio = DioClient().dio;
 
+  String _resolveV2SongsBaseUrl() {
+    String v1Url = getEndpoint('GET_SONG_API_URL').replaceAll(RegExp(r'/+$'), '');
+    if (v1Url.endsWith('/music/song/index.php')) {
+      return '${v1Url.substring(0, v1Url.length - '/music/song/index.php'.length)}/v2/music/songs';
+    }
+    if (v1Url.endsWith('/music/song')) {
+      return '${v1Url.substring(0, v1Url.length - '/music/song'.length)}/v2/music/songs';
+    }
+    return '$v1Url/v2/music/songs';
+  }
+
   Future<Map<String, Object?>> getSongs({
     required String albumType,
     required String albumId,
@@ -35,6 +46,127 @@ class AudioRepository {
 
       logError('Critical error: ${e.toString()}');
       rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> getSongsV2({
+    required String albumType,
+    required String albumId,
+    int limit = 50,
+    String? cursor,
+    bool includeTotal = true,
+    String? search,
+    String? sort,
+    String? order,
+    CancelToken? cancelToken,
+  }) async {
+    final String endpoint = '${_resolveV2SongsBaseUrl()}/';
+    final Map<String, dynamic> queryParams = {
+      'type': albumType,
+      'uid': albumId,
+      'limit': limit,
+      'include_total': includeTotal ? 1 : 0,
+    };
+    if (cursor != null && cursor.isNotEmpty) {
+      queryParams['cursor'] = cursor;
+    }
+    if (search != null && search.trim().isNotEmpty) {
+      queryParams['search'] = search.trim();
+    }
+    if (sort != null && sort.isNotEmpty) {
+      queryParams['sort'] = sort;
+    }
+    if (order != null && order.isNotEmpty) {
+      queryParams['order'] = order;
+    }
+
+    try {
+      final response = await dio
+          .get(
+            endpoint,
+            queryParameters: queryParams,
+            cancelToken: cancelToken,
+          )
+          .timeout(const Duration(seconds: 30));
+      return Map<String, dynamic>.from(response.data as Map);
+    } on TimeoutException {
+      logError('getSongsV2 timed out for albumId=$albumId, type=$albumType');
+      return {};
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) rethrow;
+      if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
+        logWarning('User is not authorized. Showing limited data.');
+        return Map<String, dynamic>.from((e.response?.data as Map?) ?? {});
+      }
+      logError('Critical error in getSongsV2: ${e.toString()}');
+      rethrow;
+    }
+  }
+
+  Future<List<int>> getSongIdsV2({
+    required String albumType,
+    required String albumId,
+    bool excludeAlac = false,
+    CancelToken? cancelToken,
+  }) async {
+    final String endpoint = '${_resolveV2SongsBaseUrl()}/ids/';
+    final Map<String, dynamic> queryParams = {
+      'type': albumType,
+      'uid': albumId,
+    };
+    if (excludeAlac) {
+      queryParams['exclude_alac'] = 1;
+    }
+
+    try {
+      final response = await dio
+          .get(
+            endpoint,
+            queryParameters: queryParams,
+            cancelToken: cancelToken,
+          )
+          .timeout(const Duration(seconds: 30));
+      final data = response.data;
+      if (data is Map && data['data'] is List) {
+        return (data['data'] as List)
+            .map((id) => int.tryParse(id.toString()) ?? 0)
+            .where((id) => id > 0)
+            .toList();
+      }
+      return [];
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) rethrow;
+      logWarning('getSongIdsV2 failed for $albumType:$albumId -> ${e.message}');
+      return [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getSongsByIdsV2({
+    required List<int> ids,
+    CancelToken? cancelToken,
+  }) async {
+    if (ids.isEmpty) return [];
+    final String endpoint = '${_resolveV2SongsBaseUrl()}/by-ids/';
+    try {
+      final response = await dio
+          .post(
+            endpoint,
+            data: {'ids': ids},
+            cancelToken: cancelToken,
+          )
+          .timeout(const Duration(seconds: 30));
+      final data = response.data;
+      if (data is Map && data['data'] is List) {
+        return (data['data'] as List)
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList();
+      }
+      return [];
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) rethrow;
+      logWarning('getSongsByIdsV2 failed -> ${e.message}');
+      return [];
     }
   }
 
