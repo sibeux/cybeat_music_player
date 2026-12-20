@@ -10,6 +10,7 @@ import 'package:cybeat_music_player/core/models/album.dart';
 import 'package:cybeat_music_player/core/models/music.dart';
 import 'package:cybeat_music_player/core/networks/dio_client.dart';
 import 'package:cybeat_music_player/core/services/album_service.dart';
+import 'package:cybeat_music_player/core/services/auth_service.dart';
 import 'package:dio/dio.dart';
 import 'package:get/get.dart';
 import 'package:just_audio/just_audio.dart';
@@ -272,6 +273,8 @@ class MusicPlayerController extends GetxController {
   StreamSubscription<SequenceState?>? sequenceStateStreamSubscription;
   StreamSubscription<PlayerState?>? playerStateStreamSubscription;
   StreamSubscription<PlayerException?>? playerErrorStreamSubscription;
+  Worker? _authUserWorker;
+  int? _lastAuthUserId;
 
   MediaItem? get getCurrentMediaItem => _currentMediaItem.value;
   Rx<MediaItem?> get rxCurrentMediaItem => _currentMediaItem;
@@ -312,6 +315,17 @@ class MusicPlayerController extends GetxController {
     // Solusi: panggil _listenToPlayerStreams secara manual jika player sudah ada.
     if (audioStateController.activePlayer.value != null) {
       _listenToPlayerStreams(audioStateController.activePlayer.value);
+    }
+
+    if (Get.isRegistered<AuthService>()) {
+      final authService = Get.find<AuthService>();
+      _lastAuthUserId = authService.userId.value;
+      _authUserWorker = ever<int>(authService.userId, (newUserId) {
+        if (newUserId != _lastAuthUserId) {
+          _lastAuthUserId = newUserId;
+          clearPlayer();
+        }
+      });
     }
   }
 
@@ -374,8 +388,11 @@ class MusicPlayerController extends GetxController {
 
   @override
   void onClose() {
+    _authUserWorker?.dispose();
     _streamCancelToken?.cancel();
     _prefetchCancelToken?.cancel();
+    _queueIdsCancelToken?.cancel();
+    _metadataPrefetchCancelToken?.cancel();
     // Panggil fungsi cancel di onClose untuk pembersihan akhir
     _cancelSubscriptions();
     super.onClose();
@@ -557,6 +574,42 @@ class MusicPlayerController extends GetxController {
 
   void killMusic() {
     isMusicActiveNow.value = false;
+  }
+
+  void clearPlayer() {
+    _playRequestId++;
+    _streamCancelToken?.cancel();
+    _streamCancelToken = null;
+    _resetPrefetchState();
+    _clearIdQueue();
+    _songCache.clear();
+
+    currentPlayingPlaylist.clear();
+    currentActivePlaylist.value = null;
+    currentViewedAlbum.value = null;
+    clearCurrentMediaItem();
+
+    isMusicActiveNow.value = false;
+    isMusicPlayingNow.value = false;
+    isWaitingGetMusicStreamUrl.value = false;
+    isShuffleEnabled.value = false;
+    repeatMode.value = 'off';
+    currentMusicDuration.value = Duration.zero;
+    currentMusicPosition.value = Duration.zero;
+    currentMusicBuffer.value = Duration.zero;
+    currentMusicPlayerState.value = ProcessingState.idle;
+    numberOfError = 0;
+
+    if (Get.isRegistered<AudioStateController>()) {
+      final audioState = Get.find<AudioStateController>();
+      unawaited(audioState.clear());
+      audioState.playlist.clear();
+      audioState.queue.clear();
+      audioState.hasMoreSongs.value = false;
+      audioState.isLoadingMoreSongs.value = false;
+      audioState.totalSongsCount.value = 0;
+      audioState.isAlbumEmpty.value = false;
+    }
   }
 
   void setActivePlaylist(Album playlist) {

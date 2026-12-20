@@ -194,10 +194,10 @@ class CybeatAudioHandler extends BaseAudioHandler {
 AudioServiceConfig get cybeatAudioServiceConfig => AudioServiceConfig(
       androidNotificationChannelId: 'com.ryanheise.bg_demo.channel.audio',
       androidNotificationChannelName: 'Audio playback',
-      // androidNotificationOngoing: true DIHAPUS — konflik dengan androidStopForegroundOnPause: false.
-      // audio_service melempar AssertionError jika keduanya di-set bersamaan.
-      // androidStopForegroundOnPause: false sudah cukup menjaga service tetap foreground.
-      androidStopForegroundOnPause: false,
+      // androidNotificationOngoing: true membuat notifikasi tidak bisa di-swipe saat playing
+      // (dan otomatis menjadi dismissible saat paused karena androidStopForegroundOnPause: true).
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
       androidResumeOnClick: true,
       notificationColor: const Color(0xFF1E1E2E),
       // ic_notification: vector drawable monokrom di res/drawable/ic_notification.xml
