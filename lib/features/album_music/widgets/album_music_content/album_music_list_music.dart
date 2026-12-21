@@ -60,6 +60,11 @@ class AlbumMusicListMusic extends StatelessWidget {
           albumMusicController.underLoadingFetchMusic = true;
         }
 
+        if (albumMusicController.isTapSearch.value &&
+            albumMusicController.isSearchingApi.value) {
+          return SliverToBoxAdapter(child: ShimmerMusicList());
+        }
+
         if (albumMusicController.isTyping.value &&
             (albumMusicController.filteredMusic.isEmpty ||
                 albumMusicController.textValue.value.trim().isEmpty)) {
