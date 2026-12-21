@@ -54,6 +54,7 @@ class MusicPlayerController extends GetxController {
   final List<int> _shuffledQueueIds = [];
   final Map<int, Music> _songCache = {};
   String? _queueContextKey;
+  Future<void>? _queueIdsFetchFuture;
   static const int _metadataPrefetchBatch = 25;
   static const int _metadataPrefetchThreshold = 5;
 
@@ -102,6 +103,7 @@ class MusicPlayerController extends GetxController {
   void _clearIdQueue() {
     _queueIdsCancelToken?.cancel();
     _queueIdsCancelToken = null;
+    _queueIdsFetchFuture = null;
     _metadataPrefetchCancelToken?.cancel();
     _metadataPrefetchCancelToken = null;
     _queueIds.clear();
@@ -208,12 +210,36 @@ class MusicPlayerController extends GetxController {
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) return;
       logWarning('getSongIdsV2 failed for $contextKey: ${e.message}');
+    } finally {
+      if (_queueIdsCancelToken == cancelToken) {
+        _queueIdsFetchFuture = null;
+      }
+    }
+  }
+
+  Future<void> ensureQueueIdsLoaded(Album album) async {
+    final audioState = Get.find<AudioStateController>();
+    final type = album.type.toLowerCase();
+    if (!audioState.supportsV2Type(type)) return;
+
+    final key = '$type:${album.uid}';
+    if (_queueContextKey != key) {
+      _clearIdQueue();
+      _queueIdsFetchFuture = _fetchQueueIdsForAlbum(album);
+    } else if (!_isIdQueueActive && _queueIdsFetchFuture == null) {
+      _queueIdsFetchFuture = _fetchQueueIdsForAlbum(album);
+    }
+
+    final pending = _queueIdsFetchFuture;
+    if (pending != null) {
+      await pending;
     }
   }
 
   Future<void> _resolveAndPlayById(
     int targetId, {
     required bool isFromButton,
+    int skipAttempt = 0,
   }) async {
     final audioState = Get.find<AudioStateController>();
     final cached = _songCache[targetId];
@@ -255,10 +281,39 @@ class MusicPlayerController extends GetxController {
         );
       } else {
         isWaitingGetMusicStreamUrl.value = false;
+        logWarning(
+            'Song metadata missing for ID $targetId (attempt ${skipAttempt + 1}). Skipping to next song.');
+        final list = _activeQueueIds;
+        const maxSkipAttempts = 5;
+        if (list.isNotEmpty && skipAttempt < maxSkipAttempts - 1) {
+          final currentIdx = list.indexOf(targetId);
+          if (currentIdx != -1) {
+            int nextIdx = currentIdx + 1;
+            if (nextIdx >= list.length) {
+              if (repeatMode.value == 'all' || repeatMode.value == 'one') {
+                nextIdx = 0;
+              } else {
+                showToast('Lagu tidak tersedia, sudah di akhir antrean.');
+                return;
+              }
+            }
+            if (nextIdx != currentIdx) {
+              await _resolveAndPlayById(
+                list[nextIdx],
+                isFromButton: isFromButton,
+                skipAttempt: skipAttempt + 1,
+              );
+              return;
+            }
+          }
+        }
+        showToast('Gagal memuat metadata lagu. Silakan coba lagu lain.');
       }
-    } catch (e) {
+    } catch (e, st) {
       isWaitingGetMusicStreamUrl.value = false;
-      logError('Failed to resolve song metadata for ID $targetId: $e');
+      logError('Failed to resolve song metadata for ID $targetId: $e',
+          error: e, stack: st);
+      showToast('Gagal memuat lagu. Periksa koneksi internet Anda.');
     }
   }
 
@@ -621,7 +676,7 @@ class MusicPlayerController extends GetxController {
       _clearIdQueue();
       final audioState = Get.find<AudioStateController>();
       if (audioState.supportsV2Type(type)) {
-        unawaited(_fetchQueueIdsForAlbum(playlist));
+        _queueIdsFetchFuture = _fetchQueueIdsForAlbum(playlist);
       }
     }
     currentActivePlaylist.value = playlist;
@@ -850,6 +905,9 @@ class MusicPlayerController extends GetxController {
     if (isPlayingAlbum) {
       // Jika album yang dibuka sedang aktif diputar, gunakan list yang sudah ada di memory
       audioStateController.playlist.assignAll(currentPlayingPlaylist);
+      audioStateController.queue = currentPlayingPlaylist
+          .map(audioStateController.musicToMediaItem)
+          .toList();
       audioStateController.isAlbumEmpty.value = currentPlayingPlaylist.isEmpty;
       audioStateController.initAlbumLoading.value = false;
     } else if (isAlreadyLoadedViewedAlbum) {
@@ -915,6 +973,9 @@ class MusicPlayerController extends GetxController {
 
     int index;
     if (isShuffleEnabled.value || isFromShuffleButton) {
+      if (isFromShuffleButton) {
+        isShuffleEnabled.value = true;
+      }
       // Jika kita punya hasil pre-fetch yang valid untuk mode shuffle, gunakan index pre-fetch tersebut!
       if (!isFromShuffleButton &&
           _prefetchedCandidateIndex != null &&

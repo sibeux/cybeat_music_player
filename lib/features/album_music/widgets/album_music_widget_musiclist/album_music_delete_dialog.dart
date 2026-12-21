@@ -133,8 +133,13 @@ void deleteMusic(
     );
   } else if (type.toLowerCase() == 'playlist') {
     // delete music from playlist
+    final musicPlayerController = Get.find<MusicPlayerController>();
     audioState.deleteMusicFromPlaylist(
-      idPlaylistMusic: mediaItem.extras?['id_playlist_music'],
+      idPlaylistMusic: mediaItem.extras?['id_playlist_music'] ?? '',
+      musicId: mediaItem.id,
+      playlistId: (musicPlayerController.currentViewedAlbum.value ??
+              musicPlayerController.currentActivePlaylist.value)
+          ?.uid,
     );
   }
 }

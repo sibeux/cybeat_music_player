@@ -9,10 +9,6 @@ class DioClient {
   factory DioClient() => _instance;
 
   late Dio dio;
-  
-  // Flag & Queue untuk menangani request yang datang berbarengan
-  bool _isRefreshing = false;
-  final List<void Function(String)> _requestQueue = [];
 
   DioClient._internal() {
     dio = Dio(
@@ -40,34 +36,13 @@ class DioClient {
 
           // Jika user sudah login dan token terdeteksi expired di sisi client
           if (authService.isAuthenticated && authService.isExpired()) {
-            
-            // Gunakan lock agar tidak terjadi multiple refresh call
-            if (!_isRefreshing) {
-              _isRefreshing = true;
-              try {
-                logInfo("Trying to refresh token");
-                final String newToken = await authService.refreshJwtToken();
-                _isRefreshing = false;
-                
-                // Jalankan antrean jika ada yang menunggu
-                for (var callback in _requestQueue) {
-                  callback(newToken);
-                }
-                _requestQueue.clear();
-
-                options.headers['Authorization'] = 'Bearer $newToken';
-              } catch (e) {
-                _isRefreshing = false;
-                _requestQueue.clear();
-                // Jika refresh gagal, biarkan lanjut (nanti backend handle sebagai guest)
-              }
-            } else {
-              // Jika sedang ada refresh berjalan, masukkan request ini ke antrean
-              _requestQueue.add((String newToken) {
-                options.headers['Authorization'] = 'Bearer $newToken';
-                handler.next(options);
-              });
-              return; // Tahan request ini sampai callback dipanggil
+            try {
+              logInfo("Trying to refresh token");
+              final String newToken = await authService.refreshJwtToken();
+              options.headers['Authorization'] = 'Bearer $newToken';
+            } catch (e) {
+              logWarning("Proactive token refresh failed: $e");
+              // Biarkan lanjut (nanti backend handle atau onError tangkap 401)
             }
           } else {
             // Jika token masih valid, langsung pasang
@@ -76,20 +51,23 @@ class DioClient {
               options.headers['Authorization'] = 'Bearer $token';
             }
           }
-          
+
           return handler.next(options);
         },
 
         // Lapis Pertahanan 2: Defensif (Jaring pengaman jika server tiba-tiba kirim 401)
         onError: (DioException error, handler) async {
-          if (error.response?.statusCode == 401 && 
-              !error.requestOptions.path.contains('auth')) {
-            
+          final requestOptions = error.requestOptions;
+          final alreadyRetried = requestOptions.extra['_retriedAuth'] == true;
+
+          if (error.response?.statusCode == 401 &&
+              !alreadyRetried &&
+              !requestOptions.path.contains('auth')) {
             try {
               final authService = Get.find<AuthService>();
               final String newToken = await authService.refreshJwtToken();
 
-              final requestOptions = error.requestOptions;
+              requestOptions.extra['_retriedAuth'] = true;
               requestOptions.headers['Authorization'] = 'Bearer $newToken';
 
               // Retry request secara transparan
@@ -98,6 +76,7 @@ class DioClient {
                 options: Options(
                   method: requestOptions.method,
                   headers: requestOptions.headers,
+                  extra: requestOptions.extra,
                 ),
                 data: requestOptions.data,
                 queryParameters: requestOptions.queryParameters,

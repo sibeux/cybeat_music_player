@@ -1,15 +1,14 @@
-import 'dart:convert';
-
 import 'package:cybeat_music_player/common/utils/colorize_terminal.dart';
 import 'package:cybeat_music_player/common/utils/url_formatter.dart';
 import 'package:cybeat_music_player/core/models/music.dart';
+import 'package:cybeat_music_player/core/networks/dio_client.dart';
 import 'package:cybeat_music_player/core/services/auth_service.dart';
 import 'package:cybeat_music_player/features/recent_music/widgets/recents_music_list.dart';
 import 'package:cybeat_music_player/common/widgets/shimmer_music_list.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:hexcolor/hexcolor.dart';
-import 'package:http/http.dart' as http;
 
 var isPlaying = false;
 
@@ -31,27 +30,20 @@ class _RecentsMusicScreenState extends State<RecentsMusicScreen> {
     getMusicData();
   }
 
-  void getMusicData() async {
+  Future<void> getMusicData() async {
     String userId = Get.find<AuthService>().userId.value.toString();
     String api = getEndpoint('PLAYLIST_API_URL');
-    String url = '$api?recents_music=$userId';
 
     try {
-      final response = await http.get(Uri.parse(url));
+      final response = await DioClient().dio.get(
+        api,
+        queryParameters: {'recents_music': userId},
+      );
 
-      if (response.statusCode >= 400) {
-        final msg =
-            'Failed to load recents (HTTP ${response.statusCode}): ${response.body}';
-        logError(msg);
-        if (!mounted) return;
-        setState(() {
-          _error = 'Failed to load items';
-          isLoading = false;
-        });
-        return;
-      }
-
-      if (response.body.trim().isEmpty || response.body.trim() == 'null') {
+      final dynamic decoded = response.data;
+      if (decoded == null ||
+          (decoded is String &&
+              (decoded.trim().isEmpty || decoded.trim() == 'null'))) {
         if (!mounted) return;
         setState(() {
           isLoading = false;
@@ -59,7 +51,6 @@ class _RecentsMusicScreenState extends State<RecentsMusicScreen> {
         return;
       }
 
-      final dynamic decoded = json.decode(response.body);
       List<dynamic> listData = [];
 
       if (decoded is List) {
@@ -105,6 +96,18 @@ class _RecentsMusicScreenState extends State<RecentsMusicScreen> {
       if (!mounted) return;
       setState(() {
         _musicItems = loadedItems;
+        isLoading = false;
+      });
+    } on DioException catch (e, st) {
+      final status = e.response?.statusCode;
+      logError(
+        'Failed to load recents (HTTP $status): ${e.response?.data ?? e.message}',
+        error: e,
+        stack: st,
+      );
+      if (!mounted) return;
+      setState(() {
+        _error = 'Failed to load items';
         isLoading = false;
       });
     } catch (e, st) {

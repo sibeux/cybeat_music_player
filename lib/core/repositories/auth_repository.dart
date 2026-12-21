@@ -17,7 +17,12 @@ class AuthRepository {
         },
       ).timeout(const Duration(seconds: 10));
 
-      return jsonDecode(response.body);
+      final decoded = jsonDecode(response.body);
+      final map = decoded is Map
+          ? Map<String, Object?>.from(decoded)
+          : <String, Object?>{};
+      map['_status_code'] = response.statusCode;
+      return map;
     } catch (e) {
       rethrow;
     }

@@ -32,3 +32,17 @@ String getEndpoint(String key) {
   }
   return url;
 }
+
+String resolvePlaylistEndpoint(String file) {
+  String v1Url = getEndpoint('GET_SONG_API_URL').replaceAll(RegExp(r'/+$'), '');
+  if (v1Url.endsWith('/music/song/index.php')) {
+    final base =
+        v1Url.substring(0, v1Url.length - '/music/song/index.php'.length);
+    return '$base/music/playlist/$file';
+  }
+  if (v1Url.endsWith('/music/song')) {
+    final base = v1Url.substring(0, v1Url.length - '/music/song'.length);
+    return '$base/music/playlist/$file';
+  }
+  return '$v1Url/music/playlist/$file';
+}
