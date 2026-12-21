@@ -21,6 +21,7 @@ class AddAllMusicToPlaylistScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final AddMusicToPlaylistController addMusicToPlaylistController =
         Get.find<AddMusicToPlaylistController>();
+    final currentQueue = addMusicToPlaylistController.currentQueue;
     return Scaffold(
       backgroundColor: HexColor('#fefffe'),
       appBar: AppBar(
@@ -76,11 +77,10 @@ class AddAllMusicToPlaylistScreen extends StatelessWidget {
                 axisDirection: AxisDirection.down,
                 color: HexColor('#8238be'),
                 child: ListView.builder(
-                  itemCount: addMusicToPlaylistController.currentQueue.length,
+                  itemCount: currentQueue.length,
                   itemBuilder: (context, index) {
                     return AddAllMusicListile(
-                      mediaItem:
-                          addMusicToPlaylistController.currentQueue[index],
+                      mediaItem: currentQueue[index],
                       addMusicToPlaylistController:
                           addMusicToPlaylistController,
                     );

@@ -35,7 +35,9 @@ class AddMusicToPlaylistController extends GetxController {
 
   bool get isHomeLoading => albumService.isHomeLoading.value;
   RxList<Album> get playlistCreatedList => albumService.playlistCreatedList;
-  List<MediaItem> get currentQueue => audioStateController.queue;
+  List<MediaItem> get currentQueue => audioStateController.playlist
+      .map(audioStateController.musicToMediaItem)
+      .toList();
   bool get isTypingValue => isTyping.value;
 
   void onChanged(String value) {

@@ -875,6 +875,9 @@ class MusicPlayerController extends GetxController {
     if (isPlayingAlbum) {
       // Jika album yang dibuka sedang aktif diputar, gunakan list yang sudah ada di memory
       audioStateController.playlist.assignAll(currentPlayingPlaylist);
+      audioStateController.queue = currentPlayingPlaylist
+          .map(audioStateController.musicToMediaItem)
+          .toList();
       audioStateController.isAlbumEmpty.value = currentPlayingPlaylist.isEmpty;
       audioStateController.initAlbumLoading.value = false;
     } else if (isAlreadyLoadedViewedAlbum) {
