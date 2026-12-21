@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:cybeat_music_player/common/utils/capitalize.dart';
@@ -12,12 +11,12 @@ import 'package:cybeat_music_player/core/controllers/music_player_controller.dar
 import 'package:cybeat_music_player/core/models/music.dart';
 import 'package:cybeat_music_player/core/models/album.dart';
 import 'package:cybeat_music_player/core/models/music_extras.dart';
+import 'package:cybeat_music_player/core/networks/dio_client.dart';
 import 'package:cybeat_music_player/core/repositories/audio_repository.dart';
 import 'package:dio/dio.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:get/get.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AudioStateController extends GetxController {
@@ -464,63 +463,72 @@ class AudioStateController extends GetxController {
 
   Future<void> deleteMusicFromPlaylist({
     required String idPlaylistMusic,
+    String? musicId,
+    String? playlistId,
   }) async {
-    String url = getEndpoint('MUSIC_PLAYLIST_API_URL');
+    final musicPlayerController = Get.find<MusicPlayerController>();
+    final targetAlbum = musicPlayerController.currentViewedAlbum.value ??
+        musicPlayerController.currentActivePlaylist.value;
+    final resolvedPlaylistId = int.tryParse(playlistId ?? targetAlbum?.uid ?? '');
+    final resolvedSongId = int.tryParse(musicId ?? '');
+
+    if (resolvedPlaylistId == null ||
+        resolvedPlaylistId <= 0 ||
+        resolvedSongId == null ||
+        resolvedSongId <= 0) {
+      logError(
+          'Error deleteMusicFromPlaylist: Invalid playlistId=$playlistId or musicId=$musicId');
+      showRemoveAlbumToast('Failed to remove music from playlist');
+      return;
+    }
+
+    final url = resolvePlaylistEndpoint('tracks.php');
     try {
-      final response = await http.post(
-        Uri.parse(url),
-        headers: {
-          "Content-Type": "application/json"
-        }, // Harus pakai JSON karena di file PHP,
-        // kita menggunakan json_decode().
-        body: jsonEncode({
-          'method': 'delete_music_on_playlist',
-          'id_playlist_music': idPlaylistMusic,
-        }),
+      final response = await DioClient().dio.delete(
+        url,
+        data: {
+          'playlist_id': resolvedPlaylistId,
+          'song_id': resolvedSongId,
+        },
       );
 
-      if (response.body.isEmpty) {
-        final reason =
-            'Error in deleteMusicFromPlaylist: Response body is empty: ${response.statusCode}';
-        logError(reason);
-        return;
-      }
-
-      final responseBody = jsonDecode(response.body);
-
-      if (responseBody['status'] == 'success') {
+      final responseBody = response.data;
+      if (responseBody is Map && responseBody['status'] == 'success') {
         final reason =
             'Music has been deleted from the playlist: $responseBody';
         logSuccess(reason);
         FirebaseCrashlytics.instance.log(reason);
-        final musicPlayerController = Get.find<MusicPlayerController>();
 
-        // * By default, daftar dari playlist tidak perlu update list lagi.
-        // * Karena saat musik dihapus, dia akan otomatis rebuild dan kembali fetch ke API.
-        // * Baiknya sebenarnya bisa pakai controller dan disimpan di dalam variable,
-        // * sehingga tidak perlu fetch lagi ke API.
-
-        // Hentikan musik dan bersihkan queue.
-        // Harus ada ini agar azlistview di-rebuild.
-        // Bagian ini berfungsi untuk fetch ulang data list musik dari API.
-        clear();
-        musicPlayerController.killMusic();
-        init(musicPlayerController.currentActivePlaylist.value!);
-        musicPlayerController.setActivePlaylist(
-            musicPlayerController.currentActivePlaylist.value!);
+        if (targetAlbum != null) {
+          clear();
+          musicPlayerController.killMusic();
+          init(targetAlbum);
+          musicPlayerController.setActivePlaylist(targetAlbum);
+        }
         showRemoveAlbumToast('Music has been deleted from the playlist');
         Get.back();
       } else {
         final e = 'Error in deleteMusicFromPlaylist: $responseBody';
         logError(e);
+        showRemoveAlbumToast('Failed to remove music from playlist');
       }
+    } on DioException catch (err, st) {
+      final msg = err.response?.data is Map
+          ? err.response?.data['message']?.toString()
+          : null;
+      final e =
+          'Error delete music from playlist: ${err.response?.data ?? err.message}';
+      logError(e);
+      FirebaseCrashlytics.instance
+          .recordError(err, st, reason: e, fatal: false);
+      showRemoveAlbumToast(msg ?? 'Failed to remove music from playlist');
     } catch (err, st) {
       final e = 'Error delete music from playlist: $err';
       logError(e);
       FirebaseCrashlytics.instance
           .recordError(err, st, reason: e, fatal: false);
+      showRemoveAlbumToast('Failed to remove music from playlist');
     } finally {
-      // Baru setelah di-fetch, azlist di-rebuild pakai ini.
       final musicDownloadController = Get.find<MusicDownloadController>();
       musicDownloadController.rebuildDelete.value =
           !musicDownloadController.rebuildDelete.value;

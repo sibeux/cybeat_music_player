@@ -68,8 +68,13 @@ Future<dynamic> addAllMusicAddModal(
                   child: ListTileBottomModal(
                     title: addMusicToPlaylistController
                         .playlistCreatedList[index].title,
-                    onTap: () {
+                    onTap: () async {
+                      final playlist =
+                          addMusicToPlaylistController.playlistCreatedList[index];
                       Get.back();
+                      await addMusicToPlaylistController.addAllMusicToPlaylist(
+                        idPlaylist: playlist.uid,
+                      );
                     },
                   ),
                 );

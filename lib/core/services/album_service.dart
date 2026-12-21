@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:cybeat_music_player/common/utils/colorize_terminal.dart';
+import 'package:cybeat_music_player/common/utils/toast.dart';
 import 'package:cybeat_music_player/common/utils/url_formatter.dart';
 import 'package:cybeat_music_player/core/mappers/album_mapper.dart';
 import 'package:cybeat_music_player/core/models/filter_item.dart';
 import 'package:cybeat_music_player/core/models/album.dart';
+import 'package:cybeat_music_player/core/networks/dio_client.dart';
 import 'package:cybeat_music_player/core/repositories/album_repository.dart';
+import 'package:dio/dio.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -515,30 +518,47 @@ class AlbumService extends GetxService {
   String get sortValue => homeSortPreferences.value;
 
   Future<void> editPlaylist(String id, String name) async {
-    String url = getEndpoint('CRUD_PLAYLIST_API_URL');
+    final playlistId = int.tryParse(id);
+    final trimmed = name.trim();
+    if (playlistId == null || playlistId <= 0 || trimmed.isEmpty) {
+      showRemoveAlbumToast('Invalid playlist name or ID');
+      return;
+    }
+
+    final existing =
+        playlistCreatedList.firstWhereOrNull((p) => p.uid == id);
+    final cover = existing?.image['default_cover']?.toString() ?? '';
+    final url = resolvePlaylistEndpoint('crud.php');
 
     try {
-      final response = await http.post(
-        Uri.parse(url),
-        body: {
-          'method': 'update',
-          'name_playlist': name,
-          'playlist_uid': id,
+      final response = await DioClient().dio.patch(
+        url,
+        data: {
+          'id': playlistId,
+          'title': trimmed,
+          'cover': cover,
         },
       );
-
-      if (response.body.isEmpty) {
-        logError('Error: Response body is empty');
-        return;
+      final data = response.data;
+      if (response.statusCode == 200 &&
+          data is Map &&
+          data['status'] == 'success') {
+        showRemoveAlbumToast('Playlist updated');
+        await initializeAlbum();
+      } else {
+        final msg = data is Map ? data['message']?.toString() : null;
+        logWarning('Failed to update playlist: $data');
+        showRemoveAlbumToast(msg ?? 'Failed to update playlist');
       }
-
-      final responseBody = jsonDecode(response.body);
-
-      logInfo('Response: $responseBody');
+    } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? e.response?.data['message']?.toString()
+          : null;
+      logError('Error update playlist: ${e.response?.data ?? e.message}');
+      showRemoveAlbumToast(msg ?? 'Failed to update playlist');
     } catch (e) {
       logError('Error update playlist: $e');
-    } finally {
-      initializeAlbum();
+      showRemoveAlbumToast('Failed to update playlist');
     }
   }
 

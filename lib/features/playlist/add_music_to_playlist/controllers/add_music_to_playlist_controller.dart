@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:audio_service/audio_service.dart';
 import 'package:cybeat_music_player/common/utils/colorize_terminal.dart';
 import 'package:cybeat_music_player/common/utils/toast.dart';
@@ -9,10 +7,11 @@ import 'package:cybeat_music_player/core/controllers/music_player_controller.dar
 import 'package:cybeat_music_player/core/models/music_playlist.dart';
 import 'package:cybeat_music_player/core/controllers/audio_state_controller.dart';
 import 'package:cybeat_music_player/core/models/album.dart';
+import 'package:cybeat_music_player/core/networks/dio_client.dart';
 import 'package:cybeat_music_player/core/services/album_service.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:http/http.dart' as http;
 
 class AddMusicToPlaylistController extends GetxController {
   final AlbumService albumService = Get.find<AlbumService>();
@@ -92,30 +91,48 @@ class AddMusicToPlaylistController extends GetxController {
 
   Future<void> getMusicOnPlaylist({required String idMusic}) async {
     isLoadingGetMusicOnPlaylist.value = true;
+    savedInMusicList.clear();
+    newAddedMusic.clear();
 
-    String endpoint = getEndpoint('MUSIC_PLAYLIST_API_URL');
-    String url = '$endpoint?id_music=$idMusic&method=get_music_on_playlist';
+    final songId = int.tryParse(idMusic);
+    if (songId == null || songId <= 0) {
+      isLoadingGetMusicOnPlaylist.value = false;
+      listMusicOnPlaylist.value = [];
+      return;
+    }
+
+    final url = resolvePlaylistEndpoint('crud.php');
     try {
-      final response = await http.get(Uri.parse(url));
-      final List<dynamic> listData = json.decode(response.body);
+      final response = await DioClient().dio.get(
+        url,
+        queryParameters: {'song_id': songId},
+      );
+      final body = response.data;
+      final List<dynamic> listData =
+          (body is Map && body['data'] is List) ? body['data'] as List : [];
 
-      if (listData.isNotEmpty) {
-        final list = listData.map((item) {
-          savedInMusicList.add(item['id_playlist']);
-          newAddedMusic.add(item['id_playlist']);
-          return MusicPlaylist(
-            uidMusicPlaylist: item['id_playlist_music'],
-            uidMusic: item['id_music'],
-            uidPlaylist: item['id_playlist'],
-            dateAdded: item['date_add_music_playlist'],
+      final List<MusicPlaylist> list = [];
+      for (final item in listData) {
+        if (item is! Map) continue;
+        final playlistId = item['id']?.toString() ?? '';
+        final containsSong = item['contains_song'] == true;
+        if (containsSong && playlistId.isNotEmpty) {
+          savedInMusicList.add(playlistId);
+          newAddedMusic.add(playlistId);
+          list.add(
+            MusicPlaylist(
+              uidMusicPlaylist: '',
+              uidMusic: idMusic,
+              uidPlaylist: playlistId,
+              dateAdded: item['created_at']?.toString() ?? '',
+            ),
           );
-        }).toList();
-        listMusicOnPlaylist.value = list;
-      } else {
-        listMusicOnPlaylist.value = [];
+        }
       }
+      listMusicOnPlaylist.value = list;
     } catch (e) {
       logError('Error getMusicOnPlaylist: $e');
+      listMusicOnPlaylist.value = [];
     } finally {
       isLoadingGetMusicOnPlaylist.value = false;
     }
@@ -127,87 +144,101 @@ class AddMusicToPlaylistController extends GetxController {
   }) async {
     isLoadingUpdateMusicOnPlaylist.value = true;
 
-    String url = getEndpoint('MUSIC_PLAYLIST_API_URL');
-    // Ini adalah ID playlist, bukan ID music.
-    // Menghitung perbedaan.
-    Set<String> setStrSaved = savedInMusicList.toSet();
-    Set<String> setStrAdded = newAddedMusic.toSet();
+    final songId = int.tryParse(idMusic);
+    if (songId == null || songId <= 0) {
+      isLoadingUpdateMusicOnPlaylist.value = false;
+      showRemoveAlbumToast('Invalid song ID');
+      return;
+    }
 
-    Set<int> setSaved = setStrSaved.map((e) => int.parse(e)).toSet();
-    Set<int> setAdded = setStrAdded.map((e) => int.parse(e)).toSet();
+    final url = resolvePlaylistEndpoint('tracks.php');
+    final setSaved =
+        savedInMusicList.map((e) => int.tryParse(e)).whereType<int>().toSet();
+    final setAdded =
+        newAddedMusic.map((e) => int.tryParse(e)).whereType<int>().toSet();
 
-    // NewAdded dan Savedin itu awalnya sama, sehingga kita bisa mencari-
-    // perbedaan antara keduanya. Tinggal cari mana yang beda.
+    final toRemove = setSaved.difference(setAdded).toList();
+    final toAdd = setAdded.difference(setSaved).toList();
 
-    // Cek => Yang ada di saved, tapi tidak ada di added.
-    List<int> toRemove = setSaved
-        .difference(setAdded)
-        .toList(); // Lagu yang harus dihapus dari playlist
-    // Cek => Yang ada di added, tapi tidak ada di saved.
-    List<int> toAdd = setAdded
-        .difference(setSaved)
-        .toList(); // Lagu yang harus ditambahkan ke playlist
-
-    // Cek apakah toRemove dan toAdd kosong.
-    // Jika kosong, maka tidak perlu melakukan request ke server.
-    // Karena tidak ada perubahan yang terjadi.
     if (toRemove.isEmpty && toAdd.isEmpty) {
       isLoadingUpdateMusicOnPlaylist.value = false;
       Get.back();
       return;
     }
 
-    try {
-      final response = await http.post(
-        Uri.parse(url),
-        headers: {"Content-Type": "application/json"}, // Pastikan JSON
-        body: jsonEncode({
-          'id_music': idMusic,
-          'to_add':
-              toAdd, // Tidak perlu `json.encode()`, karena `jsonEncode()` otomatis menangani List
-          'to_remove': toRemove,
-          'method': 'update_music_on_playlist',
-        }),
-      );
+    bool anyAdded = false;
+    bool anyRemoved = false;
+    bool anyFailed = false;
+    final dio = DioClient().dio;
 
-      if (response.body.isEmpty) {
-        logError('Error: Response body is empty');
-        return;
+    try {
+      for (final playlistId in toAdd) {
+        try {
+          final response = await dio.post(
+            url,
+            data: {'playlist_id': playlistId, 'song_id': songId},
+          );
+          if (response.data is Map && response.data['status'] == 'success') {
+            anyAdded = true;
+          }
+        } on DioException catch (e) {
+          if (e.response?.statusCode == 409) {
+            anyAdded = true;
+          } else {
+            anyFailed = true;
+            logError(
+                'Error adding song $songId to playlist $playlistId: ${e.response?.data ?? e.message}');
+          }
+        }
       }
 
-      final responseBody = jsonDecode(response.body);
-      logInfo('Response updateMusicOnPlaylist: $responseBody');
-
-      if (responseBody['status'] == 'success') {
-        if (toAdd.isNotEmpty && toRemove.isNotEmpty) {
-          showRemoveAlbumToast('Music has been updated on the playlist');
-        } else if (toAdd.isNotEmpty) {
-          showRemoveAlbumToast('Music has been added to the playlist');
-        } else if (toRemove.isNotEmpty) {
-          showRemoveAlbumToast('Music has been removed from the playlist');
+      for (final playlistId in toRemove) {
+        try {
+          final response = await dio.delete(
+            url,
+            data: {'playlist_id': playlistId, 'song_id': songId},
+          );
+          if (response.data is Map && response.data['status'] == 'success') {
+            anyRemoved = true;
+          }
+        } on DioException catch (e) {
+          if (e.response?.statusCode == 404) {
+            anyRemoved = true;
+          } else {
+            anyFailed = true;
+            logError(
+                'Error removing song $songId from playlist $playlistId: ${e.response?.data ?? e.message}');
+          }
         }
-      } else {
-        logError('Error updateMusicOnPlaylist: $responseBody');
+      }
+
+      if (anyFailed) {
+        showRemoveAlbumToast('Some playlist changes failed');
+      } else if (anyAdded && anyRemoved) {
+        showRemoveAlbumToast('Music has been updated on the playlist');
+      } else if (anyAdded) {
+        showRemoveAlbumToast('Music has been added to the playlist');
+      } else if (anyRemoved) {
+        showRemoveAlbumToast('Music has been removed from the playlist');
       }
     } catch (e) {
       logError('Error updateMusicOnPlaylist: $e');
+      showRemoveAlbumToast('Failed to update playlist');
     } finally {
       isLoadingUpdateMusicOnPlaylist.value = false;
-      // Jika musik dihapus dari playlist, maka kita perlu menghapus
-      // musik tersebut dari AZListView.
       final musicPlayerController = Get.find<MusicPlayerController>();
-      if (toRemove.contains(
-          int.parse(musicPlayerController.currentActivePlaylist.value!.uid))) {
-        // Hentikan musik dan bersihkan queue.
-        // Harus ada ini agar azlistview di-rebuild.
-        // Bagian ini berfungsi untuk fetch ulang data list musik dari API.
+      final activePlaylistId =
+          int.tryParse(musicPlayerController.currentActivePlaylist.value?.uid ?? '');
+      if (activePlaylistId != null &&
+          toRemove.contains(activePlaylistId) &&
+          musicPlayerController.currentActivePlaylist.value?.type.toLowerCase() ==
+              'playlist') {
         audioState.clear();
         musicPlayerController.killMusic();
         audioState.init(musicPlayerController.currentActivePlaylist.value!);
         musicPlayerController.setActivePlaylist(
             musicPlayerController.currentActivePlaylist.value!);
 
-        // Baru setelah di-fetch, azlist di-rebuild pakai ini.
         final musicDownloadController = Get.find<MusicDownloadController>();
         musicDownloadController.rebuildDelete.value =
             !musicDownloadController.rebuildDelete.value;
@@ -217,22 +248,52 @@ class AddMusicToPlaylistController extends GetxController {
   }
 
   Future<void> addAllMusicToPlaylist({required String idPlaylist}) async {
-    // String url = dotenv.env['MUSIC_PLAYLIST_API_URL'] ?? '';
-    // try {
-    //   final response = await http.post(
-    //     Uri.parse(url),
-    //     headers: {"Content-Type": "application/json"}, // Pastikan JSON
-    //     body: jsonEncode({
-    //           // Tidak perlu `json.encode()`, karena `jsonEncode()` otomatis menangani List
-    //       'all_id_music': addAllMusicId,
-    //       'method': 'add_all_music_to_playlist',
-    //       'id_playlist_music': idPlaylist,
-    //     }),
-    //   );
-    // } catch (e) {
-    //   logError('Error addAllMusicToPlaylist: $e');
-    // } finally{
+    final playlistId = int.tryParse(idPlaylist);
+    final songIds = addAllMusicId
+        .map((id) => int.tryParse(id))
+        .whereType<int>()
+        .where((id) => id > 0)
+        .toSet()
+        .toList();
 
-    // }
+    if (playlistId == null || playlistId <= 0 || songIds.isEmpty) {
+      showRemoveAlbumToast('Select at least one song');
+      return;
+    }
+
+    isLoadingAddPlaylist.value = true;
+    final url = resolvePlaylistEndpoint('tracks.php');
+
+    try {
+      final response = await DioClient().dio.post(
+        url,
+        data: {
+          'playlist_id': playlistId,
+          'song_ids': songIds,
+        },
+      );
+      final data = response.data;
+      if (data is Map && data['status'] == 'success') {
+        final msg = data['message']?.toString() ??
+            'Songs added to playlist';
+        showRemoveAlbumToast(msg);
+        addAllMusicId.clear();
+        isSelectAll.value = false;
+      } else {
+        final msg = data is Map ? data['message']?.toString() : null;
+        showRemoveAlbumToast(msg ?? 'Failed to add songs to playlist');
+      }
+    } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? e.response?.data['message']?.toString()
+          : null;
+      logError('Error addAllMusicToPlaylist: ${e.response?.data ?? e.message}');
+      showRemoveAlbumToast(msg ?? 'Failed to add songs to playlist');
+    } catch (e) {
+      logError('Error addAllMusicToPlaylist: $e');
+      showRemoveAlbumToast('Failed to add songs to playlist');
+    } finally {
+      isLoadingAddPlaylist.value = false;
+    }
   }
 }
