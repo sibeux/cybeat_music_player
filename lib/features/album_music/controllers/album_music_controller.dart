@@ -27,25 +27,35 @@ class AlbumMusicController extends GetxController {
   var isSearch = false.obs;
   var isKeybordFocus = false.obs;
   var underLoadingFetchMusic = false;
+  bool _isStartingShuffle = false;
 
   RxBool get initAlbumLoading => audioStateController.initAlbumLoading;
   RxString get defaultAlbumColor => albumService.defaultAlbumColor;
   bool get isSimpleMode => albumService.isSimpleMode.value;
   RxList<Music> get getPlaylist => audioStateController.getPlaylist;
 
-  void shuffleMusic() {
+  Future<void> shuffleMusic() async {
+    if (_isStartingShuffle) return;
     if (initAlbumLoading.value) {
       showRemoveAlbumToast('Wait a moment...');
     } else if (audioStateController.isAlbumEmpty.value) {
       showRemoveAlbumToast('Album is empty');
     } else {
-      if (musicPlayerController.currentViewedAlbum.value != null) {
-        musicPlayerController.setActivePlaylist(
-            musicPlayerController.currentViewedAlbum.value!);
+      _isStartingShuffle = true;
+      try {
+        final viewedAlbum = musicPlayerController.currentViewedAlbum.value;
+        if (viewedAlbum != null) {
+          musicPlayerController.setActivePlaylist(viewedAlbum);
+        }
+        musicPlayerController.setPlayingPlaylist(audioStateController.playlist);
+        if (viewedAlbum != null) {
+          await musicPlayerController.ensureQueueIdsLoaded(viewedAlbum);
+        }
+        musicPlayerController.seekNextButton(isFromShuffleButton: true);
+        Get.toNamed('/detail');
+      } finally {
+        _isStartingShuffle = false;
       }
-      musicPlayerController.setPlayingPlaylist(audioStateController.playlist);
-      musicPlayerController.seekNextButton(isFromShuffleButton: true);
-      Get.toNamed('/detail');
     }
   }
 

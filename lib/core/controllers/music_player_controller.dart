@@ -54,6 +54,7 @@ class MusicPlayerController extends GetxController {
   final List<int> _shuffledQueueIds = [];
   final Map<int, Music> _songCache = {};
   String? _queueContextKey;
+  Future<void>? _queueIdsFetchFuture;
   static const int _metadataPrefetchBatch = 25;
   static const int _metadataPrefetchThreshold = 5;
 
@@ -102,6 +103,7 @@ class MusicPlayerController extends GetxController {
   void _clearIdQueue() {
     _queueIdsCancelToken?.cancel();
     _queueIdsCancelToken = null;
+    _queueIdsFetchFuture = null;
     _metadataPrefetchCancelToken?.cancel();
     _metadataPrefetchCancelToken = null;
     _queueIds.clear();
@@ -208,6 +210,29 @@ class MusicPlayerController extends GetxController {
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) return;
       logWarning('getSongIdsV2 failed for $contextKey: ${e.message}');
+    } finally {
+      if (_queueIdsCancelToken == cancelToken) {
+        _queueIdsFetchFuture = null;
+      }
+    }
+  }
+
+  Future<void> ensureQueueIdsLoaded(Album album) async {
+    final audioState = Get.find<AudioStateController>();
+    final type = album.type.toLowerCase();
+    if (!audioState.supportsV2Type(type)) return;
+
+    final key = '$type:${album.uid}';
+    if (_queueContextKey != key) {
+      _clearIdQueue();
+      _queueIdsFetchFuture = _fetchQueueIdsForAlbum(album);
+    } else if (!_isIdQueueActive && _queueIdsFetchFuture == null) {
+      _queueIdsFetchFuture = _fetchQueueIdsForAlbum(album);
+    }
+
+    final pending = _queueIdsFetchFuture;
+    if (pending != null) {
+      await pending;
     }
   }
 
@@ -621,7 +646,7 @@ class MusicPlayerController extends GetxController {
       _clearIdQueue();
       final audioState = Get.find<AudioStateController>();
       if (audioState.supportsV2Type(type)) {
-        unawaited(_fetchQueueIdsForAlbum(playlist));
+        _queueIdsFetchFuture = _fetchQueueIdsForAlbum(playlist);
       }
     }
     currentActivePlaylist.value = playlist;
@@ -915,6 +940,9 @@ class MusicPlayerController extends GetxController {
 
     int index;
     if (isShuffleEnabled.value || isFromShuffleButton) {
+      if (isFromShuffleButton) {
+        isShuffleEnabled.value = true;
+      }
       // Jika kita punya hasil pre-fetch yang valid untuk mode shuffle, gunakan index pre-fetch tersebut!
       if (!isFromShuffleButton &&
           _prefetchedCandidateIndex != null &&
