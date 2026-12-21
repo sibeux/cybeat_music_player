@@ -32,10 +32,10 @@ class DetailMusicController extends GetxController {
   }
 
   double get secondarySliderValue {
-    return (buffered.inMilliseconds > 0 &&
-            buffered.inMilliseconds < duration.inMilliseconds)
-        ? buffered.inMilliseconds / duration.inMilliseconds
-        : 0.0;
+    if (duration.inMilliseconds <= 0 || buffered.inMilliseconds <= 0) {
+      return 0.0;
+    }
+    return (buffered.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
   }
   // ------------------------------------------
 
