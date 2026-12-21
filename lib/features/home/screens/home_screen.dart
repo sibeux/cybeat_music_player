@@ -266,6 +266,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+          Obx(
+            () => SizedBox(
+              height: _homeController
+                      .musicPlayerController.isMusicActiveNow.value
+                  ? 50.h
+                  : 0,
+            ),
+          ),
         ],
       ),
     );
