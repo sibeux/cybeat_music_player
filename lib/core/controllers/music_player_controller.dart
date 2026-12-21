@@ -239,6 +239,7 @@ class MusicPlayerController extends GetxController {
   Future<void> _resolveAndPlayById(
     int targetId, {
     required bool isFromButton,
+    int skipAttempt = 0,
   }) async {
     final audioState = Get.find<AudioStateController>();
     final cached = _songCache[targetId];
@@ -280,10 +281,39 @@ class MusicPlayerController extends GetxController {
         );
       } else {
         isWaitingGetMusicStreamUrl.value = false;
+        logWarning(
+            'Song metadata missing for ID $targetId (attempt ${skipAttempt + 1}). Skipping to next song.');
+        final list = _activeQueueIds;
+        const maxSkipAttempts = 5;
+        if (list.isNotEmpty && skipAttempt < maxSkipAttempts - 1) {
+          final currentIdx = list.indexOf(targetId);
+          if (currentIdx != -1) {
+            int nextIdx = currentIdx + 1;
+            if (nextIdx >= list.length) {
+              if (repeatMode.value == 'all' || repeatMode.value == 'one') {
+                nextIdx = 0;
+              } else {
+                showToast('Lagu tidak tersedia, sudah di akhir antrean.');
+                return;
+              }
+            }
+            if (nextIdx != currentIdx) {
+              await _resolveAndPlayById(
+                list[nextIdx],
+                isFromButton: isFromButton,
+                skipAttempt: skipAttempt + 1,
+              );
+              return;
+            }
+          }
+        }
+        showToast('Gagal memuat metadata lagu. Silakan coba lagu lain.');
       }
-    } catch (e) {
+    } catch (e, st) {
       isWaitingGetMusicStreamUrl.value = false;
-      logError('Failed to resolve song metadata for ID $targetId: $e');
+      logError('Failed to resolve song metadata for ID $targetId: $e',
+          error: e, stack: st);
+      showToast('Gagal memuat lagu. Periksa koneksi internet Anda.');
     }
   }
 
