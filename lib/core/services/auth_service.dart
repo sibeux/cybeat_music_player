@@ -16,6 +16,7 @@ class AuthService extends GetxService {
   var accessToken = "".obs;
   DateTime? expiry;
   var isAccessTokenValid = false.obs;
+  Future<String>? _refreshFuture;
 
   // Derived getter - KISS principle
   // KISS: Keep It Simple, Stupid
@@ -49,7 +50,11 @@ class AuthService extends GetxService {
       // Jika token sudah expired, maka langsung refresh token.
       // Jika refresh token juga expired, maka user harus login ulang.
       if (isExpired()) {
-        isAccessTokenValid.value = false;
+        try {
+          await refreshJwtToken();
+        } catch (e) {
+          logWarning('AuthService init refresh failed: $e');
+        }
       } else {
         isAccessTokenValid.value = true;
         setCredentials(
@@ -66,8 +71,23 @@ class AuthService extends GetxService {
 
   // Fungsinya untuk melakukan validasi token ke API, apakah refresh_token masih valid atau sudah expired.
   // Jika valid, maka generate access_token baru dan renew refresh_token.
-  // Jika refresh_token expired, maka token dihapus dan user harus login ulang.
-  Future<String> refreshJwtToken() async {
+  // Jika refresh_token expired (HTTP 400/401), maka token dihapus dan user harus login ulang.
+  // Deduplicated via [_refreshFuture] agar request paralel tidak memicu double rotation.
+  Future<String> refreshJwtToken() {
+    final inFlight = _refreshFuture;
+    if (inFlight != null) return inFlight;
+
+    final future = _performRefreshJwtToken();
+    _refreshFuture = future;
+    future.whenComplete(() {
+      if (identical(_refreshFuture, future)) {
+        _refreshFuture = null;
+      }
+    });
+    return future;
+  }
+
+  Future<String> _performRefreshJwtToken() async {
     final refreshToken = await _storage.getRefreshToken();
 
     if (refreshToken == null || refreshToken.isEmpty) {
@@ -76,19 +96,29 @@ class AuthService extends GetxService {
     }
 
     final data = await _authRepo.refreshJwtToken(refreshToken: refreshToken);
+    final int statusCode = int.tryParse(data['_status_code']?.toString() ?? '') ?? 0;
 
-    if (data['status'] == 'success') {
+    if (data['status'] == 'success' && data['access_token'] != null) {
       final newAccessToken = data['access_token'].toString();
+      final newRefreshToken = data['refresh_token']?.toString() ?? refreshToken;
 
+      await _storage.saveTokens(
+        accessToken: newAccessToken,
+        refreshToken: newRefreshToken,
+      );
       setCredentials(
         aksesToken: newAccessToken,
-        newRefreshToken: data['refresh_token']?.toString() ?? refreshToken,
+        newRefreshToken: newRefreshToken,
       );
 
       return newAccessToken;
-    } else {
+    } else if (statusCode == 400 || statusCode == 401) {
       logout();
-      throw Exception("Refresh token invalid");
+      throw Exception("Refresh token invalid (HTTP $statusCode)");
+    } else {
+      throw Exception(
+        "Temporary error refreshing token (HTTP $statusCode): ${data['message']}",
+      );
     }
   }
 
