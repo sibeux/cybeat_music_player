@@ -31,6 +31,11 @@ class AlbumService extends GetxService {
   var defaultAlbumColor = "ffffff".obs;
 
   var isHomeLoading = false.obs;
+  var hasMoreAlbums = false.obs;
+  var isLoadingMoreAlbums = false.obs;
+  static const int homePageSize = 18;
+  int _albumOffset = 0;
+  int _albumSession = 0;
   // Use in setting app and album music screen
   var isSimpleMode = false.obs;
 
@@ -67,6 +72,10 @@ class AlbumService extends GetxService {
 
   Future<void> initializeAlbum() async {
     isHomeLoading.value = true;
+    isLoadingMoreAlbums.value = false;
+    hasMoreAlbums.value = false;
+    _albumOffset = 0;
+    final int session = ++_albumSession;
     jumlahPin.value = 0;
 
     // String sort = sortValue;
@@ -75,26 +84,38 @@ class AlbumService extends GetxService {
     String api = getEndpoint('GDRIVE_API_URL');
 
     try {
-      try {
-        final apiResponse = await http.get(
-          Uri.parse(api),
-          headers: const {'Accept': 'application/json'},
-        );
-        final body = apiResponse.body.trimLeft();
-        if (apiResponse.statusCode == 200 &&
-            (body.startsWith('[') || body.startsWith('{'))) {
-          gdriveApiKeyList.value = json.decode(body);
-        } else {
-          final preview = body.length > 200 ? body.substring(0, 200) : body;
-          logWarning(
-            'GDRIVE_API_URL returned non-JSON (status ${apiResponse.statusCode}): $preview',
+      if (gdriveApiKeyList.isEmpty) {
+        try {
+          final apiResponse = await http.get(
+            Uri.parse(api),
+            headers: const {'Accept': 'application/json'},
           );
+          final body = apiResponse.body.trimLeft();
+          if (apiResponse.statusCode == 200 &&
+              (body.startsWith('[') || body.startsWith('{'))) {
+            gdriveApiKeyList.value = json.decode(body);
+          } else {
+            final preview = body.length > 200 ? body.substring(0, 200) : body;
+            logWarning(
+              'GDRIVE_API_URL returned non-JSON (status ${apiResponse.statusCode}): $preview',
+            );
+          }
+        } catch (e) {
+          logWarning('Failed to fetch GDRIVE_API_URL: $e');
         }
-      } catch (e) {
-        logWarning('Failed to fetch GDRIVE_API_URL: $e');
       }
-      final response = await _albumRepository.fetchAlbums();
+      if (session != _albumSession) return;
+
+      final response = await _albumRepository.fetchAlbums(
+        sort: sortValue,
+        filter: getSelectedFilter,
+        limit: homePageSize,
+        offset: 0,
+      );
+      if (session != _albumSession) return;
+
       final dataMap = response['data'] as Map<String, dynamic>?;
+      final meta = response['meta'] as Map<String, dynamic>?;
 
       // Kumpulkan semua list menjadi satu.
       // pakai Spread Operator.
@@ -118,15 +139,106 @@ class AlbumService extends GetxService {
         return album;
       }).toList();
 
+      final rawAlbums = (dataMap?['album'] as List<dynamic>?) ?? const [];
+      hasMoreAlbums.value = meta?['has_more'] == true;
+      _albumOffset =
+          int.tryParse(meta?['next_offset']?.toString() ?? '') ??
+              rawAlbums.length;
+
       // Distribusikan ke UI/State
       _updateLists(list);
 
-      logSuccess('Successfully initialized album with ${list.length} items');
+      logSuccess(
+          'Successfully initialized album with ${list.length} items (hasMore=${hasMoreAlbums.value})');
     } catch (e, st) {
+      if (session != _albumSession) return;
       _updateLists([]);
+      hasMoreAlbums.value = false;
+      _albumOffset = 0;
       logError('Error initializeAlbum: $e. Stacktrace: $st');
     } finally {
-      isHomeLoading.value = false;
+      if (session == _albumSession) {
+        isHomeLoading.value = false;
+      }
+    }
+  }
+
+  Future<bool> loadMoreAlbums() async {
+    if (isHomeLoading.value ||
+        isLoadingMoreAlbums.value ||
+        !hasMoreAlbums.value) {
+      return false;
+    }
+
+    final int session = _albumSession;
+    isLoadingMoreAlbums.value = true;
+    try {
+      final response = await _albumRepository.fetchAlbums(
+        sort: sortValue,
+        filter: getSelectedFilter,
+        limit: homePageSize,
+        offset: _albumOffset,
+      );
+      if (session != _albumSession) return false;
+
+      final dataMap = response['data'] as Map<String, dynamic>?;
+      final meta = response['meta'] as Map<String, dynamic>?;
+      final rawAlbums = (dataMap?['album'] as List<dynamic>?) ?? const [];
+
+      final existingKeys = initiateAlbum
+          .map((a) => '${a.type.toLowerCase()}:${a.uid}')
+          .toSet();
+
+      final List<Album> newAlbums = [];
+      for (final item in rawAlbums) {
+        final album = AlbumMapper.fromMap(
+          item,
+          currentPinCount: jumlahPin.value,
+          gdriveApiKeyList: gdriveApiKeyList,
+        );
+        final key = '${album.type.toLowerCase()}:${album.uid}';
+        if (!existingKeys.add(key)) continue;
+        if (album.pin == 'true') jumlahPin.value++;
+        newAlbums.add(album);
+      }
+
+      if (newAlbums.isNotEmpty) {
+        final startIdx = initiateAlbum.length;
+        initiateAlbum.addAll(newAlbums);
+        allAlbumList.addAll(newAlbums);
+        onlyAlbumList.addAll(
+          newAlbums.where((p) => p.type.toLowerCase() == 'album'),
+        );
+        for (int i = 0; i < newAlbums.length; i++) {
+          allAlbumChildren.add(startIdx + i);
+          selectedAlbum.add(newAlbums[i]);
+        }
+
+        final alpha = List<Album>.from(allAlbumList)
+          ..sort((a, b) =>
+              a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+        alphabeticalList.value = alpha;
+
+        final recents = List<Album>.from(allAlbumList)
+          ..sort((a, b) => b.playedAt.compareTo(a.playedAt));
+        recentsList.value = recents;
+      }
+
+      hasMoreAlbums.value = meta?['has_more'] == true;
+      _albumOffset =
+          int.tryParse(meta?['next_offset']?.toString() ?? '') ??
+              (_albumOffset + rawAlbums.length);
+
+      logSuccess(
+          'Loaded ${newAlbums.length} more albums (total=${initiateAlbum.length}, hasMore=${hasMoreAlbums.value})');
+      return newAlbums.isNotEmpty;
+    } catch (e, st) {
+      logError('Error loadMoreAlbums: $e. Stacktrace: $st');
+      return false;
+    } finally {
+      if (session == _albumSession) {
+        isLoadingMoreAlbums.value = false;
+      }
     }
   }
 
@@ -162,6 +274,8 @@ class AlbumService extends GetxService {
       if (aPinned && bPinned) {
         // Keduanya pinned → urutkan pinAt terlama dulu (ascending)
         return a.pinAt.compareTo(b.pinAt);
+      } else if (sortValue == 'title') {
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
       } else {
         // Keduanya tidak pinned → urutkan terbaru dulu (descending)
         final String timeA =

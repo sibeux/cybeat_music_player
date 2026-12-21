@@ -14,8 +14,9 @@ class HomeController extends GetxController {
   final MusicPlayerController musicPlayerController = Get.find();
 
   var filterIsTapped = false.obs;
-  var jumlahAlbumDitampilkan = 15.obs;
   var isTapped = false.obs;
+
+  RxBool get hasMoreAlbums => albumService.hasMoreAlbums;
 
   RxList<Album?> get selectedAlbum => albumService.selectedAlbum;
   RxList<Album> get initiateAlbum => albumService.initiateAlbum;
@@ -46,23 +47,32 @@ class HomeController extends GetxController {
     super.onInit();
   }
 
-  void initializeAlbum() async {
-    jumlahAlbumDitampilkan.value = 15;
+  Future<void> initializeAlbum() async {
     await albumService.initializeAlbum();
   }
 
-  void onLoading(RefreshController refreshController) async {
-    // monitor network fetch
-    jumlahAlbumDitampilkan.value = jumlahAlbumDitampilkan.value + 18;
-    // if failed,use loadFailed(),if no data return,use LoadNodata()
-    refreshController.loadComplete();
+  Future<void> onLoading(RefreshController refreshController) async {
+    if (!albumService.hasMoreAlbums.value) {
+      refreshController.loadNoData();
+      return;
+    }
+
+    final loaded = await albumService.loadMoreAlbums();
+    isTapped.value = !isTapped.value;
+    if (loaded && albumService.hasMoreAlbums.value) {
+      refreshController.loadComplete();
+    } else if (loaded && !albumService.hasMoreAlbums.value) {
+      refreshController.loadNoData();
+    } else if (!albumService.hasMoreAlbums.value) {
+      refreshController.loadNoData();
+    } else {
+      refreshController.loadFailed();
+    }
   }
 
-  void onRefresh(RefreshController refreshController) async {
-    // monitor network fetch
-    await Future.delayed(const Duration(milliseconds: 500));
-    initializeAlbum();
-    // if failed,use refreshFailed()
+  Future<void> onRefresh(RefreshController refreshController) async {
+    await initializeAlbum();
+    refreshController.resetNoData();
     refreshController.refreshCompleted();
   }
 

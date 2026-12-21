@@ -6,11 +6,14 @@ import 'package:dio/dio.dart';
 class AlbumRepository {
   final dio = DioClient().dio;
 
-  Future<Map<String, Object?>> fetchAlbums({String? search}) async {
+  Future<Map<String, Object?>> fetchAlbums({
+    String? search,
+    String sort = '',
+    String filter = '',
+    int? limit,
+    int? offset,
+  }) async {
     String musicAlbumEndpoint = getEndpoint('MUSIC_ALBUM_API_URL');
-
-    String sort = "";
-    String filter = "";
 
     try {
       final response = await dio.get(
@@ -19,6 +22,8 @@ class AlbumRepository {
           'sort': sort,
           'filter': filter,
           if (search != null && search.isNotEmpty) 'search': search,
+          if (limit != null && limit > 0) 'limit': limit,
+          if (limit != null && limit > 0 && offset != null) 'offset': offset,
         },
       ).timeout(const Duration(seconds: 60));
       // Dio otomatis mengonversi JSON menjadi Map, jadi tidak perlu jsonDecode manual

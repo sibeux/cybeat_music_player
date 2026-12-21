@@ -301,9 +301,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<Widget> _getGeneratedChildren() {
     return List<Widget>.generate(
-      _homeController.selectedAlbum.length >= 15
-          ? _homeController.jumlahAlbumDitampilkan.value
-          : _homeController.selectedAlbum.length,
+      _homeController.selectedAlbum.length,
       (index) => _getChild(index: index),
     );
   }
