@@ -66,7 +66,7 @@ Tambahkan keempat secret berikut:
 ## Step 4: Verifikasi Workflow
 
 Setelah 4 secret di atas ditambahkan:
-- **`build-staging.yml`**: otomatis men-decode keystore ke `android/app/release-keystore.jks`, membuat `android/key.properties`, dan membangun APK dengan `--build-number=${{ github.run_number }}` agar `versionCode` selalu naik di setiap run.
+- **`build-staging.yml`**: otomatis men-decode keystore ke `android/app/release-keystore.jks` dan membuat `android/key.properties`. Versi (`versionName` & `versionCode`) diambil langsung dari `pubspec.yaml` (tidak bergantung pada `github.run_number`).
 - **`flutter-semver-release.yml`**: otomatis menggunakan keystore permanen yang sama untuk build APK & AAB produksi (memakai `versionCode` dari `pubspec.yaml`).
 
 ---
@@ -106,5 +106,5 @@ Jika `android/key.properties` tidak ada, `android/app/build.gradle` otomatis fal
 | --- | --- | --- |
 | `Missing Android signing secrets` di CI | Salah satu dari 4 secret belum diisi di GitHub | Pastikan keempat secret ada di **Settings → Secrets and variables → Actions** |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | APK di HP ditandatangani key berbeda (biasanya APK lama sebelum migrasi) | Uninstall 1x lalu install APK baru; setelah itu semua build berikutnya aman |
-| `INSTALL_FAILED_VERSION_DOWNGRADE` | `versionCode` APK baru lebih kecil dari yang terpasang | Staging sudah otomatis memakai `github.run_number`; untuk lokal/prod naikkan `+N` di `pubspec.yaml` |
+| `INSTALL_FAILED_VERSION_DOWNGRADE` | `versionCode` APK baru lebih kecil dari yang terpasang | Naikkan `+<build_number>` di `pubspec.yaml` (lihat `AGENTS.md`) |
 | `Keystore was tampered with, or password was incorrect` | Password/Base64 di secret salah atau terpotong | Generate ulang Base64 satu baris tanpa newline dan cek ulang `ANDROID_KEYSTORE_PASSWORD` |
