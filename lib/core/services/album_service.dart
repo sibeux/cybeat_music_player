@@ -120,12 +120,15 @@ class AlbumService extends GetxService {
       final dataMap = response['data'] as Map<String, dynamic>?;
       final meta = response['meta'] as Map<String, dynamic>?;
 
-      // Kumpulkan semua list menjadi satu.
-      // pakai Spread Operator.
+      // Kumpulkan semua list sesuai filter aktif (aman juga jika backend lama belum filter).
+      final activeFilter = getSelectedFilter.toLowerCase();
       final allRawData = [
-        ...(dataMap?['album'] ?? []),
-        ...(dataMap?['category'] ?? []),
-        ...(dataMap?['playlist'] ?? []),
+        if (activeFilter.isEmpty || activeFilter == 'album')
+          ...(dataMap?['album'] ?? []),
+        if (activeFilter.isEmpty || activeFilter == 'category')
+          ...(dataMap?['category'] ?? []),
+        if (activeFilter.isEmpty || activeFilter == 'playlist')
+          ...(dataMap?['playlist'] ?? []),
       ];
 
       // Map semuanya sekaligus
@@ -143,7 +146,9 @@ class AlbumService extends GetxService {
       }).toList();
 
       final rawAlbums = (dataMap?['album'] as List<dynamic>?) ?? const [];
-      hasMoreAlbums.value = meta?['has_more'] == true;
+      hasMoreAlbums.value =
+          (activeFilter.isEmpty || activeFilter == 'album') &&
+              meta?['has_more'] == true;
       _albumOffset =
           int.tryParse(meta?['next_offset']?.toString() ?? '') ??
               rawAlbums.length;
@@ -167,6 +172,11 @@ class AlbumService extends GetxService {
   }
 
   Future<bool> loadMoreAlbums() async {
+    final activeFilter = getSelectedFilter.toLowerCase();
+    if (activeFilter.isNotEmpty && activeFilter != 'album') {
+      hasMoreAlbums.value = false;
+      return false;
+    }
     if (isHomeLoading.value ||
         isLoadingMoreAlbums.value ||
         !hasMoreAlbums.value) {
