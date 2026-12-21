@@ -50,3 +50,7 @@ docs/flutterfire_configure.txt
 .github/secrets/ENV_VARS_STAGE.json
 
 .fake
+cybeat-release.jks
+*.jks
+*.keystore
+key.properties
