@@ -152,6 +152,28 @@ Future<dynamic> detailMusicModal(
                   }
                 },
               ),
+              if (detailMusicController
+                      .currentMediaItem?.extras?['is_offline'] !=
+                  true)
+                ListTileBottomModal(
+                  icon: Icons.playlist_add_outlined,
+                  title: "Add to Playlist",
+                  changeColor: false,
+                  onTap: () {
+                    final mediaItem = detailMusicController.currentMediaItem;
+                    if (mediaItem == null) return;
+                    final idMusic =
+                        (mediaItem.extras?['music_id'] ?? mediaItem.id)
+                            .toString();
+                    Get.back();
+                    Get.toNamed(
+                      '/add_music_to_playlist',
+                      arguments: {
+                        'idMusic': idMusic,
+                      },
+                    );
+                  },
+                ),
               ListTileBottomModal(
                   icon: Icons.my_library_music_outlined,
                   title: "View Credits",
