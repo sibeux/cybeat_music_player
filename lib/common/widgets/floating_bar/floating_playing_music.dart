@@ -47,12 +47,21 @@ class FloatingPlayingMusic extends StatelessWidget {
                     ),
                   ),
                   Expanded(
-                    child: Obx(
-                      () => Container(
+                    child: Obx(() {
+                      final bgColor =
+                          HexColor(audioStateController.bgColor.value);
+                      final textColor =
+                          HexColor(audioStateController.textColor.value);
+                      final mediaItem =
+                          musicPlayerController.getCurrentMediaItem;
+                      final title = mediaItem?.title ?? '';
+                      final artist = mediaItem?.artist ?? '';
+
+                      return Container(
                         width: double.infinity,
                         height: 45.h,
                         decoration: BoxDecoration(
-                          color: HexColor(audioStateController.bgColor.value),
+                          color: bgColor,
                           borderRadius: BorderRadius.only(
                             topRight: Radius.circular(100.r),
                             bottomRight: Radius.circular(100.r),
@@ -75,30 +84,20 @@ class FloatingPlayingMusic extends StatelessWidget {
                                         SizedBox(
                                           height: 20,
                                           child: AutoSizeText(
-                                            musicPlayerController
-                                                    .getCurrentMediaItem
-                                                    ?.title ??
-                                                '',
+                                            title,
                                             minFontSize: 14,
                                             maxFontSize: 14,
                                             maxLines: 1,
                                             style: TextStyle(
                                               // fontSize: 14,
-                                              color: HexColor(
-                                                  audioStateController
-                                                      .textColor.value),
+                                              color: textColor,
                                               fontWeight: FontWeight.bold,
                                             ),
                                             overflowReplacement: Marquee(
-                                              text: musicPlayerController
-                                                      .getCurrentMediaItem
-                                                      ?.title ??
-                                                  '',
+                                              text: title,
                                               style: TextStyle(
                                                 fontSize: 14.sp,
-                                                color: HexColor(
-                                                    audioStateController
-                                                        .textColor.value),
+                                                color: textColor,
                                                 fontWeight: FontWeight.bold,
                                               ),
                                               scrollAxis: Axis.horizontal,
@@ -122,29 +121,19 @@ class FloatingPlayingMusic extends StatelessWidget {
                                         SizedBox(
                                           height: 20.h,
                                           child: AutoSizeText(
-                                            musicPlayerController
-                                                    .getCurrentMediaItem
-                                                    ?.artist ??
-                                                '',
+                                            artist,
                                             minFontSize: 12,
                                             maxFontSize: 12,
                                             maxLines: 1,
                                             style: TextStyle(
                                                 // fontSize: 12,
-                                                color: HexColor(
-                                                    audioStateController
-                                                        .textColor.value),
+                                                color: textColor,
                                                 fontWeight: FontWeight.normal),
                                             overflowReplacement: Marquee(
-                                              text: musicPlayerController
-                                                      .getCurrentMediaItem
-                                                      ?.artist ??
-                                                  '',
+                                              text: artist,
                                               style: TextStyle(
                                                 fontSize: 12.sp,
-                                                color: HexColor(
-                                                    audioStateController
-                                                        .textColor.value),
+                                                color: textColor,
                                                 fontWeight: FontWeight.normal,
                                               ),
                                               scrollAxis: Axis.horizontal,
@@ -175,8 +164,7 @@ class FloatingPlayingMusic extends StatelessWidget {
                                   highlightColor: Colors.transparent,
                                   icon: Icon(
                                     Icons.skip_next_rounded,
-                                    color: HexColor(
-                                        audioStateController.textColor.value),
+                                    color: textColor,
                                   ),
                                   onPressed: () {
                                     musicPlayerController.seekNextButton();
@@ -185,21 +173,24 @@ class FloatingPlayingMusic extends StatelessWidget {
                                 SizedBox(width: 5.w),
                               ],
                             ),
-                            Container(
-                              padding: EdgeInsets.only(right: 20.w),
-                              height: 3.5.h,
-                              child: LinearProgressIndicator(
-                                value: musicPlayerController.sliderValue,
-                                borderRadius: BorderRadius.circular(50.r),
-                                color: HexColor(
-                                    audioStateController.textColor.value),
-                                backgroundColor: Colors.grey,
+                            RepaintBoundary(
+                              child: Container(
+                                padding: EdgeInsets.only(right: 20.w),
+                                height: 3.5.h,
+                                child: Obx(
+                                  () => LinearProgressIndicator(
+                                    value: musicPlayerController.sliderValue,
+                                    borderRadius: BorderRadius.circular(50.r),
+                                    color: textColor,
+                                    backgroundColor: Colors.grey,
+                                  ),
+                                ),
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    ),
+                      );
+                    }),
                   ),
                 ],
               ),
@@ -236,32 +227,27 @@ class FloatingPlayingMusic extends StatelessWidget {
           onPressed: () {},
         );
       }
+      final textColor = HexColor(audioStateController.textColor.value);
       if (musicPlayerController.isMusicPlayingNow.value != true) {
-        return Obx(
-          () => IconButton(
-            icon: const Icon(Icons.play_circle_fill),
-            color: HexColor(audioStateController.textColor.value),
-            onPressed: audioStateController.activePlayer.value?.play,
-          ),
+        return IconButton(
+          icon: const Icon(Icons.play_circle_fill),
+          color: textColor,
+          onPressed: audioStateController.activePlayer.value?.play,
         );
       } else if (processingState.value != ProcessingState.completed ||
           musicPlayerController.isLastIndexMusic == false) {
-        return Obx(
-          () => IconButton(
-            icon: const Icon(Icons.pause_circle_filled),
-            color: HexColor(audioStateController.textColor.value),
-            onPressed: audioStateController.activePlayer.value?.pause,
-          ),
+        return IconButton(
+          icon: const Icon(Icons.pause_circle_filled),
+          color: textColor,
+          onPressed: audioStateController.activePlayer.value?.pause,
         );
       } else {
-        return Obx(
-          () => IconButton(
-            icon: const Icon(Icons.replay),
-            onPressed: () => audioStateController.activePlayer.value?.seek(
-              Duration.zero,
-              index: audioStateController
-                  .activePlayer.value?.effectiveIndices.first,
-            ),
+        return IconButton(
+          icon: const Icon(Icons.replay),
+          onPressed: () => audioStateController.activePlayer.value?.seek(
+            Duration.zero,
+            index: audioStateController
+                .activePlayer.value?.effectiveIndices.first,
           ),
         );
       }

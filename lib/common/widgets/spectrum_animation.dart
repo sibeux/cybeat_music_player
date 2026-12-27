@@ -1,6 +1,7 @@
 import 'dart:math';
+import 'package:cybeat_music_player/core/controllers/music_player_controller.dart';
 import 'package:flutter/material.dart';
-import 'package:hexcolor/hexcolor.dart';
+import 'package:get/get.dart';
 
 class SpectrumAnimation extends StatefulWidget {
   final int barCount;
@@ -12,87 +13,118 @@ class SpectrumAnimation extends StatefulWidget {
 }
 
 class _SpectrumAnimationState extends State<SpectrumAnimation>
-    with TickerProviderStateMixin {
-  final List<AnimationController> _controllers = [];
-  final List<Animation<double>> _animations = [];
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final List<double> _phases;
+  Worker? _playingWorker;
 
   @override
   void initState() {
     super.initState();
+    final rng = Random();
+    _phases = List.generate(
+      widget.barCount,
+      (i) => (i * 0.7) + rng.nextDouble() * pi,
+    );
 
-    for (int i = 0; i < widget.barCount; i++) {
-      final controller = AnimationController(
-        // semakin besar angka semakin lama naik turunnya.
-        duration: Duration(milliseconds: 200 + Random().nextInt(500)),
-        vsync: this,
+    _controller = AnimationController(
+      duration: const Duration(milliseconds: 1200),
+      vsync: this,
+    );
+
+    if (Get.isRegistered<MusicPlayerController>()) {
+      final musicPlayerController = Get.find<MusicPlayerController>();
+      _syncAnimation(musicPlayerController.isMusicPlayingNow.value);
+      _playingWorker = ever<bool>(
+        musicPlayerController.isMusicPlayingNow,
+        _syncAnimation,
       );
+    } else {
+      _controller.repeat();
+    }
+  }
 
-      final animation = Tween<double>(begin: 0.2, end: 1.0).animate(
-        CurvedAnimation(
-          parent: controller,
-          curve: Curves.easeInOut,
-        ),
-      );
-
-      controller.repeat(reverse: true);
-
-      _controllers.add(controller);
-      _animations.add(animation);
+  void _syncAnimation(bool isPlaying) {
+    if (!mounted) return;
+    if (isPlaying) {
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
     }
   }
 
   @override
   void dispose() {
-    for (final c in _controllers) {
-      c.dispose();
-    }
+    _playingWorker?.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 30,
-      height: 30,
-      child: AnimatedBuilder(
-        animation: Listenable.merge(_controllers),
-        builder: (_, __) {
-          return CustomPaint(
-            painter: _SpectrumPainter(_animations.map((a) => a.value).toList()),
-          );
-        },
+    return RepaintBoundary(
+      child: SizedBox(
+        width: 30,
+        height: 30,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (_, __) {
+            return CustomPaint(
+              painter: _SpectrumPainter(
+                progress: _controller.value,
+                phases: _phases,
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 }
 
 class _SpectrumPainter extends CustomPainter {
-  final List<double> heights;
+  static const Color _barColor = Color(0xFF8238BE);
+  static final Paint _paint = Paint()
+    ..color = _barColor
+    ..strokeCap = StrokeCap.round;
 
-  _SpectrumPainter(this.heights);
+  final double progress;
+  final List<double> phases;
+
+  _SpectrumPainter({
+    required this.progress,
+    required this.phases,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = HexColor('#8238be')
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = size.width / (heights.length * 2);
+    final count = phases.length;
+    if (count == 0) return;
 
-    final barWidth = size.width / (heights.length * 1.5);
+    _paint.strokeWidth = size.width / (count * 2);
+    final barWidth = size.width / (count * 1.5);
     final spacing = barWidth / 2;
     final maxHeight = size.height;
+    final angle = progress * 2 * pi;
 
-    for (int i = 0; i < heights.length; i++) {
+    for (int i = 0; i < count; i++) {
+      final normalized = 0.2 + 0.8 * ((sin(angle * (1 + (i % 3) * 0.5) + phases[i]) + 1) * 0.5);
       final x = spacing + i * (barWidth + spacing);
-      final barHeight = heights[i] * maxHeight;
+      final barHeight = normalized * maxHeight;
       canvas.drawLine(
         Offset(x, maxHeight),
         Offset(x, maxHeight - barHeight),
-        paint,
+        _paint,
       );
     }
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _SpectrumPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.phases != phases;
+  }
 }

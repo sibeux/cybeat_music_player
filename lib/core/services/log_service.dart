@@ -90,7 +90,7 @@ class LogService {
         await file.writeAsString(
           buffer.toString(),
           mode: FileMode.append,
-          flush: true,
+          flush: level == 'ERROR',
         );
       } catch (e) {
         debugPrint('LogService write error: $e');

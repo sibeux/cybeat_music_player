@@ -37,15 +37,32 @@ class _AlbumMusicScreenSearchState extends State<AlbumMusicScreenSearch> {
   final audioStateController = Get.find<AudioStateController>();
   final AlbumMusicController albumMusicController = Get.find();
   final _refreshController = RefreshController(initialRefresh: false);
+  Worker? _rebuildDeleteWorker;
 
   @override
   void initState() {
     super.initState();
     musicPlayerController.isAzlistviewScreenActive.value = true;
+
+    final currentAlbum = musicPlayerController.currentViewedAlbum.value ??
+        musicPlayerController.currentActivePlaylist.value;
+    // Untuk menampilkan ulang list musik saat ada yang dihapus.
+    if (currentAlbum?.title.toLowerCase() == "offline music" ||
+        currentAlbum?.type.toLowerCase() == "playlist") {
+      final musicDownloadController = Get.find<MusicDownloadController>();
+      _rebuildDeleteWorker = ever(musicDownloadController.rebuildDelete, (_) {
+        if (!mounted) return;
+        setState(() {
+          // setState di sini agar list musik di rebuild saat ada
+          // musik yang dihapus.
+        });
+      });
+    }
   }
 
   @override
   void dispose() {
+    _rebuildDeleteWorker?.dispose();
     _refreshController.dispose();
     super.dispose();
     musicPlayerController.isAzlistviewScreenActive.value = false;
@@ -55,18 +72,6 @@ class _AlbumMusicScreenSearchState extends State<AlbumMusicScreenSearch> {
   Widget build(BuildContext context) {
     final currentAlbum = musicPlayerController.currentViewedAlbum.value ??
         musicPlayerController.currentActivePlaylist.value;
-    // Untuk menampilkan ulang list musik saat ada yang dihapus.
-    if (currentAlbum?.title.toLowerCase() == "offline music" ||
-        currentAlbum?.type.toLowerCase() == "playlist") {
-      final musicDownloadController = Get.find<MusicDownloadController>();
-      ever(musicDownloadController.rebuildDelete, (callback) {
-        if (!context.mounted) return;
-        setState(() {
-          // setState di sini agar list musik di rebuild saat ada-
-          // musik yang dihapus.
-        });
-      });
-    }
 
     return PopScope(
       // Logic saat back button bawaan hp ditekan.
