@@ -24,17 +24,6 @@ class AlbumMusicListMusic extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     RxList<Music> musicList = albumMusicController.getPlaylist;
-    /**
-     * Pakai ever untuk listen perubahan pada getPlaylist.
-     * Karena getPlaylist itu RxList yang bisa berubah-ubah isinya. 
-     * Jadi, setiap kali getPlaylist/playlist dari audioState berubah, jumlahMusicDitampilkan akan di-update sesuai dengan panjang musicList yang baru.
-     */
-    ever(albumMusicController.getPlaylist, (value) {
-      albumMusicController.jumlahMusicDitampilkan.value =
-          musicList.length >= 100 ? 100 : musicList.length;
-      albumMusicController.sisaJumlahMusicTersedia =
-          musicList.length - albumMusicController.jumlahMusicDitampilkan.value;
-    });
     return Obx(
       () {
         if (albumMusicController.initAlbumLoading.value) {

@@ -178,6 +178,7 @@ class MusicDownloadController extends GetxController {
 
       // 3. Unduh file audio langsung dari presigned URL (tanpa header Auth API)
       final downloadDio = Dio();
+      int lastNotifyMs = 0;
       await downloadDio.download(
         streamUrl,
         filePath,
@@ -185,7 +186,11 @@ class MusicDownloadController extends GetxController {
           if (total > 0) {
             final progress = (count / total).clamp(0.0, 1.0);
             dataProgressDownload[songId]?['progress'] = progress;
-            dataProgressDownload.refresh(); // Agar UI terupdate
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            if (progress >= 1.0 || nowMs - lastNotifyMs >= 150) {
+              lastNotifyMs = nowMs;
+              dataProgressDownload.refresh(); // Agar UI terupdate tanpa spam rebuild
+            }
           }
         },
       );

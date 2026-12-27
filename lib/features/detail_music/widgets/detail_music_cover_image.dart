@@ -13,15 +13,15 @@ class DetailMusicCoverImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final DetailMusicController detailMusicController = Get.find();
 
-    return Obx(
-      () => Expanded(
-        child: Container(
-          width: double.infinity,
-          height: double.infinity,
-          padding: EdgeInsets.symmetric(vertical: 30.h, horizontal: 10.w),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(15.r),
-            child: CachedNetworkImage(
+    return Expanded(
+      child: Container(
+        width: double.infinity,
+        height: double.infinity,
+        padding: EdgeInsets.symmetric(vertical: 30.h, horizontal: 10.w),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(15.r),
+          child: Obx(
+            () => CachedNetworkImage(
               imageUrl:
                   detailMusicController.currentMediaItem?.artUri?.toString() ?? '',
               fit: BoxFit.cover,

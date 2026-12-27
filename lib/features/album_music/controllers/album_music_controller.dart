@@ -37,8 +37,18 @@ class AlbumMusicController extends GetxController {
 
   Timer? _searchDebounce;
   CancelToken? _searchCancelToken;
+  Worker? _playlistWorker;
   String? _searchNextCursor;
   int _searchSession = 0;
+
+  @override
+  void onInit() {
+    super.onInit();
+    _playlistWorker = ever(audioStateController.getPlaylist, (value) {
+      jumlahMusicDitampilkan.value = value.length >= 100 ? 100 : value.length;
+      sisaJumlahMusicTersedia = value.length - jumlahMusicDitampilkan.value;
+    });
+  }
 
   bool get usesApiSearch {
     final album = musicPlayerController.currentViewedAlbum.value ??
@@ -49,6 +59,7 @@ class AlbumMusicController extends GetxController {
 
   @override
   void onClose() {
+    _playlistWorker?.dispose();
     _searchDebounce?.cancel();
     _searchCancelToken?.cancel();
     super.onClose();

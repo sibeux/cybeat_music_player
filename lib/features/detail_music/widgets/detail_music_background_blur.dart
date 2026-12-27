@@ -13,39 +13,41 @@ class DetailMusicBackgroundBlur extends StatelessWidget {
   Widget build(BuildContext context) {
     final detailMusicController = Get.find<DetailMusicController>();
 
-    return Obx(
-      () => ImageFiltered(
-        imageFilter: ImageFilter.blur(
-          sigmaY: 35,
-          sigmaX: 35,
-        ),
-        child: CachedNetworkImage(
-          imageUrl: detailMusicController.currentMediaItem?.artUri?.toString() ?? '',
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.low,
-          color: Colors.black.withValues(alpha: 0.5),
-          memCacheHeight: 20,
-          memCacheWidth: 20,
-          colorBlendMode: BlendMode.darken,
-          progressIndicatorBuilder: (context, url, progress) => Container(
-            color: Colors.black,
+    return RepaintBoundary(
+      child: Obx(
+        () => ImageFiltered(
+          imageFilter: ImageFilter.blur(
+            sigmaY: 15,
+            sigmaX: 15,
           ),
-          errorWidget: (context, exception, stackTrace) {
-            return Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    // Color.fromARGB(255, 126, 248, 60),
-                    // Color.fromARGB(255, 253, 123, 123),
-                    Colors.black,
-                    Colors.black,
-                  ],
+          child: CachedNetworkImage(
+            imageUrl: detailMusicController.currentMediaItem?.artUri?.toString() ?? '',
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.low,
+            color: Colors.black.withValues(alpha: 0.5),
+            memCacheHeight: 20,
+            memCacheWidth: 20,
+            colorBlendMode: BlendMode.darken,
+            progressIndicatorBuilder: (context, url, progress) => Container(
+              color: Colors.black,
+            ),
+            errorWidget: (context, exception, stackTrace) {
+              return Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      // Color.fromARGB(255, 126, 248, 60),
+                      // Color.fromARGB(255, 253, 123, 123),
+                      Colors.black,
+                      Colors.black,
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );
