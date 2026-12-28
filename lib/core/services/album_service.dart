@@ -73,6 +73,29 @@ class AlbumService extends GetxService {
   var fourCoverCategory = RxList<dynamic>([]);
   var fourCoverPlaylist = RxList<dynamic>([]);
 
+  Future<void> _ensureGdriveApiKeys() async {
+    if (gdriveApiKeyList.isNotEmpty) return;
+    final String api = getEndpoint('GDRIVE_API_URL');
+    try {
+      final apiResponse = await http.get(
+        Uri.parse(api),
+        headers: const {'Accept': 'application/json'},
+      );
+      final body = apiResponse.body.trimLeft();
+      if (apiResponse.statusCode == 200 &&
+          (body.startsWith('[') || body.startsWith('{'))) {
+        gdriveApiKeyList.value = json.decode(body);
+      } else {
+        final preview = body.length > 200 ? body.substring(0, 200) : body;
+        logWarning(
+          'GDRIVE_API_URL returned non-JSON (status ${apiResponse.statusCode}): $preview',
+        );
+      }
+    } catch (e) {
+      logWarning('Failed to fetch GDRIVE_API_URL: $e');
+    }
+  }
+
   Future<void> initializeAlbum() async {
     isHomeLoading.value = true;
     isLoadingMoreAlbums.value = false;
@@ -81,41 +104,20 @@ class AlbumService extends GetxService {
     final int session = ++_albumSession;
     jumlahPin.value = 0;
 
-    // String sort = sortValue;
-    // String filter = getSelectedFilter;
-
-    String api = getEndpoint('GDRIVE_API_URL');
-
     try {
-      if (gdriveApiKeyList.isEmpty) {
-        try {
-          final apiResponse = await http.get(
-            Uri.parse(api),
-            headers: const {'Accept': 'application/json'},
-          );
-          final body = apiResponse.body.trimLeft();
-          if (apiResponse.statusCode == 200 &&
-              (body.startsWith('[') || body.startsWith('{'))) {
-            gdriveApiKeyList.value = json.decode(body);
-          } else {
-            final preview = body.length > 200 ? body.substring(0, 200) : body;
-            logWarning(
-              'GDRIVE_API_URL returned non-JSON (status ${apiResponse.statusCode}): $preview',
-            );
-          }
-        } catch (e) {
-          logWarning('Failed to fetch GDRIVE_API_URL: $e');
-        }
-      }
+      // Run GDRIVE_API_URL fetch and album fetch in parallel to eliminate sequential wait.
+      final results = await Future.wait<dynamic>([
+        _ensureGdriveApiKeys(),
+        _albumRepository.fetchAlbums(
+          sort: sortValue,
+          filter: getSelectedFilter,
+          limit: homePageSize,
+          offset: 0,
+        ),
+      ]);
       if (session != _albumSession) return;
 
-      final response = await _albumRepository.fetchAlbums(
-        sort: sortValue,
-        filter: getSelectedFilter,
-        limit: homePageSize,
-        offset: 0,
-      );
-      if (session != _albumSession) return;
+      final response = results[1] as Map<String, Object?>;
 
       final dataMap = response['data'] as Map<String, dynamic>?;
       final meta = response['meta'] as Map<String, dynamic>?;

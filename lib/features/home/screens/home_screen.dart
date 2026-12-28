@@ -7,6 +7,7 @@ import 'package:cybeat_music_player/features/playlist/new_playlist/widgets/show_
 import 'package:cybeat_music_player/features/home/widgets/home_sort/scale_tap_sort.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:get/get.dart';
 import 'package:hexcolor/hexcolor.dart';
@@ -157,147 +158,160 @@ class _HomeScreenState extends State<HomeScreen> {
                 thickness: 5,
                 thumbColor: HexColor('#ac8bc9').withValues(alpha: 0.7),
                 trackVisibility: false,
-                child: SmartRefresher(
-                  // FIX [CYBEAT-ERR-002]: Use local RefreshController to avoid shared controller bugs
-                  controller: _refreshController,
-                  scrollController: _scrollController,
-                  onRefresh: () =>
-                      _homeController.onRefresh(_refreshController),
-                  onLoading: () =>
-                      _homeController.onLoading(_refreshController),
-                  enablePullDown: true,
-                  enablePullUp: true,
-                  header: const ClassicHeader(
-                    height: 40,
-                    refreshStyle: RefreshStyle.Follow,
-                    refreshingIcon: SizedBox(
-                      width: 25,
-                      height: 25,
-                      child: CircularProgressIndicator(
-                        color: Colors.black,
-                        strokeWidth: 2,
+                child: Obx(
+                  () => ReorderableBuilder.builder(
+                    itemCount: _homeController.selectedAlbum.length,
+                    scrollController: _scrollController,
+                    enableDraggable: false,
+                    childBuilder: (itemBuilder) {
+                    return SmartRefresher(
+                      // FIX [CYBEAT-ERR-002]: Use local RefreshController to avoid shared controller bugs
+                      controller: _refreshController,
+                      scrollController: _scrollController,
+                      onRefresh: () =>
+                          _homeController.onRefresh(_refreshController),
+                      onLoading: () =>
+                          _homeController.onLoading(_refreshController),
+                      enablePullDown: true,
+                      enablePullUp: true,
+                      header: const ClassicHeader(
+                        height: 40,
+                        refreshStyle: RefreshStyle.Follow,
+                        refreshingIcon: SizedBox(
+                          width: 25,
+                          height: 25,
+                          child: CircularProgressIndicator(
+                            color: Colors.black,
+                            strokeWidth: 2,
+                          ),
+                        ),
+                        releaseText: 'Release to refresh',
+                        refreshingText: 'Loading data...',
+                        completeText: 'Success',
+                        idleText: 'Pull down to refresh',
+                        failedText: 'Failed',
+                        textStyle: TextStyle(
+                          color: Colors.black,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    releaseText: 'Release to refresh',
-                    refreshingText: 'Loading data...',
-                    completeText: 'Success',
-                    idleText: 'Pull down to refresh',
-                    failedText: 'Failed',
-                    textStyle: TextStyle(
-                      color: Colors.black,
-                      fontSize: 12,
-                    ),
-                  ),
-                  footer: const ClassicFooter(
-                    height: 40,
-                    loadStyle: LoadStyle.ShowWhenLoading,
-                    loadingIcon: SizedBox(
-                      width: 25,
-                      height: 25,
-                      child: CircularProgressIndicator(
-                        color: Colors.black,
-                        strokeWidth: 2,
+                      footer: const ClassicFooter(
+                        height: 40,
+                        loadStyle: LoadStyle.ShowWhenLoading,
+                        loadingIcon: SizedBox(
+                          width: 25,
+                          height: 25,
+                          child: CircularProgressIndicator(
+                            color: Colors.black,
+                            strokeWidth: 2,
+                          ),
+                        ),
+                        idleText: 'Pull up to load more',
+                        loadingText: 'Loading data...',
+                        noDataText: 'No more data',
+                        textStyle: TextStyle(
+                          color: Colors.black,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    idleText: 'Pull up to load more',
-                    loadingText: 'Loading data...',
-                    noDataText: 'No more data',
-                    textStyle: TextStyle(
-                      color: Colors.black,
-                      fontSize: 12,
-                    ),
-                  ),
-                  child: CustomScrollView(
-                    controller: _scrollController,
-                    slivers: [
-                      SliverPadding(
-                        padding: EdgeInsets.only(right: 10.w),
-                        sliver: SliverToBoxAdapter(
-                          child: Column(
-                            children: [
-                              SizedBox(
-                                height: 15.h,
-                              ),
-                              Row(
+                      child: CustomScrollView(
+                        slivers: [
+                          SliverPadding(
+                            padding: EdgeInsets.only(right: 10.w),
+                            sliver: SliverToBoxAdapter(
+                              child: Column(
                                 children: [
-                                  ScaleTapSort(),
-                                  const Spacer(),
-                                  InkWell(
-                                    onTap: () {
-                                      _homeController.changeLayoutGrid();
-                                    },
-                                    child: Obx(
-                                      () => _homeController
-                                                  .albumCountGrid.value ==
-                                              1
-                                          ? const Icon(Icons.view_list_outlined)
-                                          : const Icon(Icons.grid_view_outlined),
-                                    ),
+                                  SizedBox(
+                                    height: 15.h,
+                                  ),
+                                  Row(
+                                    children: [
+                                      ScaleTapSort(),
+                                      const Spacer(),
+                                      InkWell(
+                                        onTap: () {
+                                          _homeController.changeLayoutGrid();
+                                        },
+                                        child: Obx(
+                                          () => _homeController
+                                                      .albumCountGrid.value ==
+                                                  1
+                                              ? const Icon(
+                                                  Icons.view_list_outlined)
+                                              : const Icon(
+                                                  Icons.grid_view_outlined),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(
+                                    height: 15,
                                   ),
                                 ],
                               ),
-                              const SizedBox(
-                                height: 15,
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
+                          Obx(() {
+                            // Touch isTapped so pin/unpin/remove/loadMore still trigger updates
+                            _homeController.isTapped.value;
+                            if (_homeController.isLoading) {
+                              return const SliverToBoxAdapter(
+                                child: SizedBox(
+                                  height: 400,
+                                  child: Center(
+                                    child: CircularProgressIndicator(),
+                                  ),
+                                ),
+                              );
+                            }
+                            final albums = _homeController.selectedAlbum;
+                            if (albums.isEmpty) {
+                              return const SliverToBoxAdapter(
+                                child: Center(
+                                  child: Text('No album found'),
+                                ),
+                              );
+                            }
+                            final crossAxisCount =
+                                _homeController.albumCountGrid.value;
+                            return SliverPadding(
+                              padding: EdgeInsets.only(right: 10.w),
+                              sliver: SliverGrid(
+                                gridDelegate:
+                                    SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisSpacing: 15,
+                                  mainAxisSpacing: 10,
+                                  crossAxisCount: crossAxisCount,
+                                  childAspectRatio:
+                                      crossAxisCount == 1 ? 40 / 9 : 2 / 3.5,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) {
+                                    final album = albums[index];
+                                    if (album == null) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return itemBuilder(
+                                      HomeListScaleTap(
+                                        key: ValueKey(
+                                            '${album.type.toLowerCase()}:${album.uid}'),
+                                        playlist: album,
+                                        audioState: _audioStateController,
+                                      ),
+                                      index,
+                                    );
+                                  },
+                                  childCount: albums.length,
+                                  addAutomaticKeepAlives: false,
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
                       ),
-                      Obx(() {
-                        // Touch isTapped so pin/unpin/remove/loadMore still trigger updates
-                        _homeController.isTapped.value;
-                        if (_homeController.isLoading) {
-                          return const SliverToBoxAdapter(
-                            child: SizedBox(
-                              height: 400,
-                              child: Center(
-                                child: CircularProgressIndicator(),
-                              ),
-                            ),
-                          );
-                        }
-                        final albums = _homeController.selectedAlbum;
-                        if (albums.isEmpty) {
-                          return const SliverToBoxAdapter(
-                            child: Center(
-                              child: Text('No album found'),
-                            ),
-                          );
-                        }
-                        final crossAxisCount =
-                            _homeController.albumCountGrid.value;
-                        return SliverPadding(
-                          padding: EdgeInsets.only(right: 10.w),
-                          sliver: SliverGrid(
-                            gridDelegate:
-                                SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisSpacing: 15,
-                              mainAxisSpacing: 10,
-                              crossAxisCount: crossAxisCount,
-                              childAspectRatio:
-                                  crossAxisCount == 1 ? 40 / 9 : 2 / 3.5,
-                            ),
-                            delegate: SliverChildBuilderDelegate(
-                              (context, index) {
-                                final album = albums[index];
-                                if (album == null) {
-                                  return const SizedBox.shrink();
-                                }
-                                return HomeListScaleTap(
-                                  key: ValueKey(
-                                      '${album.type.toLowerCase()}:${album.uid}'),
-                                  playlist: album,
-                                  audioState: _audioStateController,
-                                );
-                              },
-                              childCount: albums.length,
-                              addAutomaticKeepAlives: false,
-                            ),
-                          ),
-                        );
-                      }),
-                    ],
-                  ),
+                    );
+                  },
+                ),
                 ),
               ),
             ),

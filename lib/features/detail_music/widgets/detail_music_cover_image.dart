@@ -26,18 +26,24 @@ class DetailMusicCoverImage extends StatelessWidget {
                   detailMusicController.currentMediaItem?.artUri?.toString() ?? '',
               fit: BoxFit.cover,
               filterQuality: FilterQuality.low,
+              memCacheHeight: 600,
+              memCacheWidth: 600,
               maxHeightDiskCache: 500,
               maxWidthDiskCache: 500,
               progressIndicatorBuilder: (context, url, progress) {
                 return Image.asset(
                   'assets/images/placeholder_cover_music.png',
                   fit: BoxFit.cover,
+                  cacheHeight: 400,
+                  cacheWidth: 400,
                 );
               },
               errorWidget: (context, exception, stackTrace) {
                 return Image.asset(
                   'assets/images/placeholder_cover_music.png',
                   fit: BoxFit.cover,
+                  cacheHeight: 400,
+                  cacheWidth: 400,
                 );
               },
             ),
