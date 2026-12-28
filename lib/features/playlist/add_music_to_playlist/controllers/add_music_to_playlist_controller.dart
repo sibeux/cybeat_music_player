@@ -6,8 +6,10 @@ import 'package:cybeat_music_player/core/controllers/music_download_controller.d
 import 'package:cybeat_music_player/core/controllers/music_player_controller.dart';
 import 'package:cybeat_music_player/core/models/music_playlist.dart';
 import 'package:cybeat_music_player/core/controllers/audio_state_controller.dart';
+import 'package:cybeat_music_player/core/mappers/album_mapper.dart';
 import 'package:cybeat_music_player/core/models/album.dart';
 import 'package:cybeat_music_player/core/networks/dio_client.dart';
+import 'package:cybeat_music_player/core/repositories/album_repository.dart';
 import 'package:cybeat_music_player/core/services/album_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -16,9 +18,11 @@ import 'package:get/get.dart';
 class AddMusicToPlaylistController extends GetxController {
   final AlbumService albumService = Get.find<AlbumService>();
   final AudioStateController audioStateController = Get.find();
+  final AlbumRepository _albumRepository = AlbumRepository();
   var textController = TextEditingController();
   var textValue = ''.obs;
 
+  var playlistCreatedList = RxList<Album>([]);
   var listMusicOnPlaylist = RxList<MusicPlaylist>([]);
   var savedInMusicList = RxList<String>([]);
   var newAddedMusic = RxList<String>([]);
@@ -33,7 +37,6 @@ class AddMusicToPlaylistController extends GetxController {
   var isSelectAll = false.obs;
 
   bool get isHomeLoading => albumService.isHomeLoading.value;
-  RxList<Album> get playlistCreatedList => albumService.playlistCreatedList;
   List<MediaItem> get currentQueue => audioStateController.playlist
       .map(audioStateController.musicToMediaItem)
       .toList();
@@ -89,6 +92,43 @@ class AddMusicToPlaylistController extends GetxController {
     newAddedMusic.clear();
   }
 
+  Future<void> fetchUserPlaylists() async {
+    try {
+      final response = await _albumRepository.fetchAlbums(
+        sort: albumService.sortValue,
+        filter: 'playlist',
+        limit: 1,
+        offset: 0,
+      );
+      final dataMap = response['data'] as Map<String, dynamic>?;
+      final rawPlaylists =
+          (dataMap?['playlist'] as List<dynamic>?) ?? const [];
+
+      int pinCount = 0;
+      final List<Album> playlists = rawPlaylists
+          .whereType<Map>()
+          .map((item) {
+            final album = AlbumMapper.fromMap(
+              Map<String, dynamic>.from(item),
+              currentPinCount: pinCount,
+              gdriveApiKeyList: albumService.gdriveApiKeyList,
+            );
+            if (album.pin == 'true') pinCount++;
+            return album;
+          })
+          .toList();
+
+      playlistCreatedList.value = playlists;
+    } catch (e) {
+      logError('Error fetchUserPlaylists: $e');
+      if (playlistCreatedList.isEmpty &&
+          albumService.playlistCreatedList.isNotEmpty) {
+        playlistCreatedList.value =
+            List<Album>.from(albumService.playlistCreatedList);
+      }
+    }
+  }
+
   Future<void> getMusicOnPlaylist({required String idMusic}) async {
     isLoadingGetMusicOnPlaylist.value = true;
     savedInMusicList.clear();
@@ -96,6 +136,7 @@ class AddMusicToPlaylistController extends GetxController {
 
     final songId = int.tryParse(idMusic);
     if (songId == null || songId <= 0) {
+      await fetchUserPlaylists();
       isLoadingGetMusicOnPlaylist.value = false;
       listMusicOnPlaylist.value = [];
       return;
@@ -103,10 +144,13 @@ class AddMusicToPlaylistController extends GetxController {
 
     final url = resolvePlaylistEndpoint('crud.php');
     try {
+      final playlistFuture = fetchUserPlaylists();
       final response = await DioClient().dio.get(
         url,
         queryParameters: {'song_id': songId},
       );
+      await playlistFuture;
+
       final body = response.data;
       final List<dynamic> listData =
           (body is Map && body['data'] is List) ? body['data'] as List : [];

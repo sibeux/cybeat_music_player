@@ -33,36 +33,46 @@ class HomeListFourCover extends StatelessWidget {
           );
         }
       } else {
+        final cacheSize = (size * 1.5).round().clamp(80, 220);
         return SizedBox(
           height: size,
           width: size,
-          child: CustomScrollView(
-            physics: const NeverScrollableScrollPhysics(),
-            slivers: [
-              SliverGrid(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  childAspectRatio: 1, // Atur rasio item grid sesuai
+          child: Column(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _CoverTile(
+                        imageUrl: album.image['cover_1'].toString(),
+                        cacheSize: cacheSize,
+                      ),
+                    ),
+                    Expanded(
+                      child: _CoverTile(
+                        imageUrl: album.image['cover_2'].toString(),
+                        cacheSize: cacheSize,
+                      ),
+                    ),
+                  ],
                 ),
-                delegate: SliverChildBuilderDelegate(
-                  childCount: 4,
-                  (context, index) => CachedNetworkImage(
-                    imageUrl: album.image['cover_${index + 1}'].toString(),
-                    fit: BoxFit.cover,
-                    maxHeightDiskCache: 150,
-                    maxWidthDiskCache: 150,
-                    filterQuality: FilterQuality.low,
-                    placeholder: (context, url) => Image.asset(
-                      'assets/images/placeholder_cover_music.png',
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.low,
+              ),
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _CoverTile(
+                        imageUrl: album.image['cover_3'].toString(),
+                        cacheSize: cacheSize,
+                      ),
                     ),
-                    errorWidget: (context, url, error) => Image.asset(
-                      'assets/images/cybeat_splash.png',
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.low,
+                    Expanded(
+                      child: _CoverTile(
+                        imageUrl: album.image['cover_4'].toString(),
+                        cacheSize: cacheSize,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -70,6 +80,45 @@ class HomeListFourCover extends StatelessWidget {
         );
       }
     }
+  }
+}
+
+class _CoverTile extends StatelessWidget {
+  const _CoverTile({
+    required this.imageUrl,
+    required this.cacheSize,
+  });
+
+  final String imageUrl;
+  final int cacheSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return CachedNetworkImage(
+      imageUrl: imageUrl,
+      fit: BoxFit.cover,
+      height: double.infinity,
+      width: double.infinity,
+      memCacheHeight: cacheSize,
+      memCacheWidth: cacheSize,
+      maxHeightDiskCache: 150,
+      maxWidthDiskCache: 150,
+      filterQuality: FilterQuality.low,
+      placeholder: (context, url) => Image.asset(
+        'assets/images/placeholder_cover_music.png',
+        fit: BoxFit.cover,
+        cacheHeight: cacheSize,
+        cacheWidth: cacheSize,
+        filterQuality: FilterQuality.low,
+      ),
+      errorWidget: (context, url, error) => Image.asset(
+        'assets/images/cybeat_splash.png',
+        fit: BoxFit.cover,
+        cacheHeight: cacheSize,
+        cacheWidth: cacheSize,
+        filterQuality: FilterQuality.low,
+      ),
+    );
   }
 }
 
@@ -85,23 +134,30 @@ class CoverFullGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cacheSize = (size * 2).round().clamp(120, 300);
     return CachedNetworkImage(
       imageUrl: image,
       fit: BoxFit.cover,
       height: size,
       width: size,
+      memCacheHeight: cacheSize,
+      memCacheWidth: cacheSize,
       maxHeightDiskCache: 200,
       maxWidthDiskCache: 200,
       filterQuality: FilterQuality.low,
       placeholder: (context, url) => Image.asset(
         'assets/images/placeholder_cover_music.png',
         fit: BoxFit.cover,
+        cacheHeight: cacheSize,
+        cacheWidth: cacheSize,
         filterQuality: FilterQuality.low,
       ),
       errorWidget: (context, url, error) {
         return Image.asset(
           'assets/images/cybeat_splash.png',
           fit: BoxFit.cover,
+          cacheHeight: cacheSize,
+          cacheWidth: cacheSize,
           filterQuality: FilterQuality.low,
         );
       },

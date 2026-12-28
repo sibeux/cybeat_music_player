@@ -12,6 +12,7 @@ Future<dynamic> addAllMusicAddModal(
   BuildContext context,
   AddMusicToPlaylistController addMusicToPlaylistController,
 ) {
+  addMusicToPlaylistController.fetchUserPlaylists();
   return showMaterialModalBottomSheet(
     context: context,
     backgroundColor: Colors.transparent,
@@ -51,34 +52,36 @@ Future<dynamic> addAllMusicAddModal(
             trackVisibility: true,
             thickness: 5,
             thumbColor: HexColor('#ac8bc9').withValues(alpha: 0.7),
-            child: ListView.builder(
-              // Penggunaan shrinkWrap: true
-              shrinkWrap: true,
-              /**
-               * ListView.builder perlu tinggi eksplisit, seperti expanded atau dari height parent (container/sizedbox).
-               * Tapi, jika data cuma 50-100, maka bisa pakai shrinkWrap: true.
-               * Kenapa? Karena ListView akan mengambil tinggi sesuai dengan item yang ada.
-               * Jadi, modal bisa menyesuaikan tinggi dari listview.builder.
-               */
-              controller: _scrollController,
-              itemCount:
-                  addMusicToPlaylistController.playlistCreatedList.length,
-              itemBuilder: (context, index) {
-                return AddAllMusicAddModalEffectTap(
-                  child: ListTileBottomModal(
-                    title: addMusicToPlaylistController
-                        .playlistCreatedList[index].title,
-                    onTap: () async {
-                      final playlist =
-                          addMusicToPlaylistController.playlistCreatedList[index];
-                      Get.back();
-                      await addMusicToPlaylistController.addAllMusicToPlaylist(
-                        idPlaylist: playlist.uid,
-                      );
-                    },
-                  ),
-                );
-              },
+            child: Obx(
+              () => ListView.builder(
+                // Penggunaan shrinkWrap: true
+                shrinkWrap: true,
+                /**
+                 * ListView.builder perlu tinggi eksplisit, seperti expanded atau dari height parent (container/sizedbox).
+                 * Tapi, jika data cuma 50-100, maka bisa pakai shrinkWrap: true.
+                 * Kenapa? Karena ListView akan mengambil tinggi sesuai dengan item yang ada.
+                 * Jadi, modal bisa menyesuaikan tinggi dari listview.builder.
+                 */
+                controller: _scrollController,
+                itemCount:
+                    addMusicToPlaylistController.playlistCreatedList.length,
+                itemBuilder: (context, index) {
+                  return AddAllMusicAddModalEffectTap(
+                    child: ListTileBottomModal(
+                      title: addMusicToPlaylistController
+                          .playlistCreatedList[index].title,
+                      onTap: () async {
+                        final playlist = addMusicToPlaylistController
+                            .playlistCreatedList[index];
+                        Get.back();
+                        await addMusicToPlaylistController.addAllMusicToPlaylist(
+                          idPlaylist: playlist.uid,
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         ],
