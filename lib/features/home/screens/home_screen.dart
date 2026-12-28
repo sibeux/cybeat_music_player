@@ -7,8 +7,6 @@ import 'package:cybeat_music_player/features/playlist/new_playlist/widgets/show_
 import 'package:cybeat_music_player/features/home/widgets/home_sort/scale_tap_sort.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_reorderable_grid_view/widgets/custom_draggable.dart';
-import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:get/get.dart';
 import 'package:hexcolor/hexcolor.dart';
@@ -22,10 +20,21 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final _gridViewKey = GlobalKey();
   final _homeController = Get.find<HomeController>();
+  final _audioStateController = Get.find<AudioStateController>();
   final _scrollController = ScrollController();
   final _refreshController = RefreshController(initialRefresh: false);
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+      statusBarColor: Colors.white,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: Colors.white,
+      systemNavigationBarIconBrightness: Brightness.dark,
+    ));
+  }
 
   @override
   void dispose() {
@@ -36,12 +45,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-      statusBarColor: Colors.white,
-      statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Colors.white,
-      systemNavigationBarIconBrightness: Brightness.dark,
-    ));
     return Scaffold(
       backgroundColor: HexColor('#fefffe'),
       appBar: AppBar(
@@ -204,10 +207,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       fontSize: 12,
                     ),
                   ),
-                  child: SingleChildScrollView(
-                    child: Row(
-                      children: [
-                        Expanded(
+                  child: CustomScrollView(
+                    controller: _scrollController,
+                    slivers: [
+                      SliverPadding(
+                        padding: EdgeInsets.only(right: 10.w),
+                        sliver: SliverToBoxAdapter(
                           child: Column(
                             children: [
                               SizedBox(
@@ -216,7 +221,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               Row(
                                 children: [
                                   ScaleTapSort(),
-                                  Spacer(),
+                                  const Spacer(),
                                   InkWell(
                                     onTap: () {
                                       _homeController.changeLayoutGrid();
@@ -225,8 +230,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                       () => _homeController
                                                   .albumCountGrid.value ==
                                               1
-                                          ? Icon(Icons.view_list_outlined)
-                                          : Icon(Icons.grid_view_outlined),
+                                          ? const Icon(Icons.view_list_outlined)
+                                          : const Icon(Icons.grid_view_outlined),
                                     ),
                                   ),
                                 ],
@@ -234,33 +239,64 @@ class _HomeScreenState extends State<HomeScreen> {
                               const SizedBox(
                                 height: 15,
                               ),
-                              Obx(
-                                () => _homeController.isTapped.value ||
-                                        !_homeController.isTapped.value
-                                    ? _homeController.isLoading
-                                        ? const SizedBox(
-                                            height: 400,
-                                            child: Center(
-                                              child:
-                                                  CircularProgressIndicator(),
-                                            ),
-                                          )
-                                        : _homeController.initiateAlbum.isEmpty
-                                            ? const Center(
-                                                child: Text('No album found'),
-                                              )
-                                            : _getReorderableAlbum()
-                                    : SizedBox(),
-                              ),
                             ],
                           ),
                         ),
-                        // ini sama aja padding kanan 20
-                        SizedBox(
-                          width: 10.w,
-                        )
-                      ],
-                    ),
+                      ),
+                      Obx(() {
+                        // Touch isTapped so pin/unpin/remove/loadMore still trigger updates
+                        _homeController.isTapped.value;
+                        if (_homeController.isLoading) {
+                          return const SliverToBoxAdapter(
+                            child: SizedBox(
+                              height: 400,
+                              child: Center(
+                                child: CircularProgressIndicator(),
+                              ),
+                            ),
+                          );
+                        }
+                        final albums = _homeController.selectedAlbum;
+                        if (albums.isEmpty) {
+                          return const SliverToBoxAdapter(
+                            child: Center(
+                              child: Text('No album found'),
+                            ),
+                          );
+                        }
+                        final crossAxisCount =
+                            _homeController.albumCountGrid.value;
+                        return SliverPadding(
+                          padding: EdgeInsets.only(right: 10.w),
+                          sliver: SliverGrid(
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisSpacing: 15,
+                              mainAxisSpacing: 10,
+                              crossAxisCount: crossAxisCount,
+                              childAspectRatio:
+                                  crossAxisCount == 1 ? 40 / 9 : 2 / 3.5,
+                            ),
+                            delegate: SliverChildBuilderDelegate(
+                              (context, index) {
+                                final album = albums[index];
+                                if (album == null) {
+                                  return const SizedBox.shrink();
+                                }
+                                return HomeListScaleTap(
+                                  key: ValueKey(
+                                      '${album.type.toLowerCase()}:${album.uid}'),
+                                  playlist: album,
+                                  audioState: _audioStateController,
+                                );
+                              },
+                              childCount: albums.length,
+                              addAutomaticKeepAlives: false,
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
                   ),
                 ),
               ),
@@ -275,54 +311,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  // mengambil data dari playlistList
-  Widget _getReorderableAlbum() {
-    final generatedChildren = _getGeneratedChildren();
-
-    return ReorderableBuilder(
-      onReorder: (p0) {},
-      children: generatedChildren,
-      builder: (context) {
-        return Obx(
-          () => GridView(
-            key: _gridViewKey,
-            scrollDirection: Axis.vertical,
-            shrinkWrap: true,
-            primary: false,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisSpacing: 15,
-              mainAxisSpacing: 10,
-              crossAxisCount: _homeController.albumCountGrid.value,
-              childAspectRatio:
-                  _homeController.albumCountGrid.value == 1 ? 40 / 9 : 2 / 3.5,
-            ),
-            children: context,
-          ),
-        );
-      },
-    );
-  }
-
-  List<Widget> _getGeneratedChildren() {
-    return List<Widget>.generate(
-      _homeController.selectedAlbum.length,
-      (index) => _getChild(index: index),
-    );
-  }
-
-  Widget _getChild({required int index}) {
-    final audioStateController = Get.find<AudioStateController>();
-    return CustomDraggable(
-      key: Key(_homeController.allAlbumChildren[index].toString()),
-      data: index,
-      child: HomeListScaleTap(
-        playlist: _homeController
-            .initiateAlbum[(_homeController.allAlbumChildren[index])],
-        audioState: audioStateController,
       ),
     );
   }

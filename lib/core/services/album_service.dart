@@ -222,10 +222,10 @@ class AlbumService extends GetxService {
         onlyAlbumList.addAll(
           newAlbums.where((p) => p.type.toLowerCase() == 'album'),
         );
-        for (int i = 0; i < newAlbums.length; i++) {
-          allAlbumChildren.add(startIdx + i);
-          selectedAlbum.add(newAlbums[i]);
-        }
+        allAlbumChildren.addAll(
+          List.generate(newAlbums.length, (i) => startIdx + i),
+        );
+        selectedAlbum.addAll(newAlbums);
 
         final alpha = List<Album>.from(allAlbumList)
           ..sort((a, b) =>
